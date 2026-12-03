@@ -1,0 +1,402 @@
+// إدارة السرعة: معزولة لكل تبويب + دعم سرعة افتراضية محفوظة لكل موقع
+
+const SITE_DEFAULTS_KEY = 'siteDefaults';
+
+function tabKey(tabId) {
+  return `tab_state_${tabId}`;
+}
+
+function normalizeHost(input) {
+  if (!input || typeof input !== 'string') return null;
+  let str = input.trim();
+  if (!str) return null;
+  if (!/^https?:\/\//i.test(str)) {
+    str = `https://${str}`;
+  }
+  try {
+    const u = new URL(str);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    return host.includes('.') ? host : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function getSiteDefaults() {
+  try {
+    const data = await chrome.storage.local.get(SITE_DEFAULTS_KEY);
+    return data[SITE_DEFAULTS_KEY] && typeof data[SITE_DEFAULTS_KEY] === 'object'
+      ? data[SITE_DEFAULTS_KEY]
+      : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function setSiteDefault(host, speed) {
+  const cleanHost = normalizeHost(host);
+  if (!cleanHost) return null;
+  const cleanSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
+  const defaults = await getSiteDefaults();
+  defaults[cleanHost] = cleanSpeed;
+  await chrome.storage.local.set({ [SITE_DEFAULTS_KEY]: defaults });
+  return { host: cleanHost, speed: cleanSpeed, siteDefaults: defaults };
+}
+
+async function removeSiteDefault(host) {
+  const cleanHost = normalizeHost(host);
+  if (!cleanHost) return null;
+  const defaults = await getSiteDefaults();
+  delete defaults[cleanHost];
+  await chrome.storage.local.set({ [SITE_DEFAULTS_KEY]: defaults });
+  return { host: cleanHost, siteDefaults: defaults };
+}
+
+async function getTabState(tabId) {
+  if (!tabId) return null;
+  try {
+    const data = await chrome.storage.session.get(tabKey(tabId));
+    return data[tabKey(tabId)] || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function saveTabState(tabId, state) {
+  if (!tabId) return;
+  try {
+    if (!state) {
+      await chrome.storage.session.remove(tabKey(tabId));
+    } else {
+      await chrome.storage.session.set({ [tabKey(tabId)]: state });
+    }
+  } catch (_) {}
+}
+
+async function resolveEffectiveSpeedForTab(tabId, tabUrl) {
+  const host = normalizeHost(tabUrl);
+  const tabState = await getTabState(tabId);
+  const defaults = await getSiteDefaults();
+  const siteDefault = host && typeof defaults[host] === 'number' ? defaults[host] : null;
+
+  // إذا تغيّر الموقع في نفس التبويب نلغي حالة الموقع السابق
+  if (tabState && host && tabState.host && tabState.host !== host) {
+    await saveTabState(tabId, null);
+    return {
+      speed: siteDefault,
+      source: siteDefault !== null ? 'site' : 'none',
+      host,
+      siteDefault,
+      siteDefaults: defaults
+    };
+  }
+
+  if (tabState) {
+    return {
+      speed: typeof tabState.speed === 'number' ? tabState.speed : null,
+      source: tabState.manual ? 'tab' : 'site',
+      host,
+      siteDefault,
+      siteDefaults: defaults
+    };
+  }
+
+  return {
+    speed: siteDefault,
+    source: siteDefault !== null ? 'site' : 'none',
+    host,
+    siteDefault,
+    siteDefaults: defaults
+  };
+}
+
+async function updateTabBadge(tabId, speed, isActive) {
+  if (!tabId) return;
+  try {
+    if (!isActive || !speed || Math.abs(speed - 1) < 0.001) {
+      await chrome.action.setBadgeText({ tabId, text: '' });
+    } else {
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: '#27272a' });
+      await chrome.action.setBadgeTextColor?.({ tabId, color: '#f4f4f5' }).catch?.(() => {});
+      await chrome.action.setBadgeText({ tabId, text: `${speed}x` });
+    }
+  } catch (_) {}
+}
+
+async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, silent = false } = {}) {
+  const cleanSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
+  let resolvedHost = host;
+  if (!resolvedHost) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      resolvedHost = normalizeHost(tab && tab.url);
+    } catch (_) {}
+  }
+
+  await saveTabState(tabId, { speed: cleanSpeed, host: resolvedHost, manual });
+  await updateTabBadge(tabId, cleanSpeed, true);
+
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    world: 'MAIN',
+    files: ['page-hook.js']
+  }).catch(() => {});
+
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    files: ['content.js']
+  }).catch(() => {});
+
+  const mainResults = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    world: 'MAIN',
+    func: (spd) => {
+      if (window.__tabSpeedMainControl) {
+        return window.__tabSpeedMainControl.setSpeed(spd);
+      }
+      return null;
+    },
+    args: [cleanSpeed]
+  }).catch(() => []);
+
+  const isoResults = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: (spd, isSilent) => {
+      if (window.__tabVideoSpeedController) {
+        return window.__tabVideoSpeedController.setSpeed(spd, isSilent);
+      }
+      return null;
+    },
+    args: [cleanSpeed, silent]
+  }).catch(() => []);
+
+  const countMain = Array.isArray(mainResults)
+    ? mainResults.reduce((s, r) => s + ((r && r.result && r.result.count) || 0), 0)
+    : 0;
+  const countIso = Array.isArray(isoResults)
+    ? isoResults.reduce((s, r) => s + ((r && r.result && r.result.videoCount) || 0), 0)
+    : 0;
+
+  return { activeSpeed: cleanSpeed, videoCount: Math.max(countMain, countIso) };
+}
+
+async function resetSpeedAcrossTab(tabId, { host = null, manual = true } = {}) {
+  let resolvedHost = host;
+  if (!resolvedHost) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      resolvedHost = normalizeHost(tab && tab.url);
+    } catch (_) {}
+  }
+
+  // حفظ override يدوي لـ 1x لهذا التبويب فقط حتى لو كان للموقع سرعة افتراضية
+  await saveTabState(tabId, { speed: null, host: resolvedHost, manual });
+  await updateTabBadge(tabId, 1, false);
+
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    world: 'MAIN',
+    func: () => {
+      if (window.__tabSpeedMainControl) {
+        return window.__tabSpeedMainControl.resetSpeed();
+      }
+      return null;
+    }
+  }).catch(() => []);
+
+  const isoResults = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: () => {
+      if (window.__tabVideoSpeedController) {
+        return window.__tabVideoSpeedController.resetSpeed(false);
+      }
+      return null;
+    }
+  }).catch(() => []);
+
+  const totalVideos = Array.isArray(isoResults)
+    ? isoResults.reduce((s, r) => s + ((r && r.result && r.result.videoCount) || 0), 0)
+    : 0;
+
+  return { activeSpeed: null, videoCount: totalVideos };
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  saveTabState(tabId, null);
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (!changeInfo.url) return;
+  const newHost = normalizeHost(changeInfo.url);
+  const existing = await getTabState(tabId);
+  if (existing && existing.host && newHost && existing.host !== newHost) {
+    await saveTabState(tabId, null);
+    const resolved = await resolveEffectiveSpeedForTab(tabId, changeInfo.url);
+    if (typeof resolved.speed === 'number') {
+      await updateTabBadge(tabId, resolved.speed, true);
+    } else {
+      await updateTabBadge(tabId, 1, false);
+    }
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.type) return;
+
+  if (msg.type === 'INIT_FRAME') {
+    const tabId = sender.tab && sender.tab.id;
+    const tabUrl = sender.tab && sender.tab.url;
+    const frameId = sender.frameId;
+    if (!tabId) {
+      sendResponse({ speed: null });
+      return;
+    }
+    resolveEffectiveSpeedForTab(tabId, tabUrl).then(async (resolved) => {
+      if (typeof resolved.speed === 'number') {
+        await updateTabBadge(tabId, resolved.speed, true);
+        if (typeof frameId === 'number') {
+          await chrome.scripting.executeScript({
+            target: { tabId, frameIds: [frameId] },
+            world: 'MAIN',
+            func: (spd) => {
+              if (window.__tabSpeedMainControl) {
+                window.__tabSpeedMainControl.setSpeed(spd);
+              }
+            },
+            args: [resolved.speed]
+          }).catch(() => {});
+        }
+      } else {
+        await updateTabBadge(tabId, 1, false);
+      }
+      sendResponse({ speed: resolved.speed });
+    });
+    return true;
+  }
+
+  if (msg.type === 'TAB_SET_SPEED') {
+    const tabId = msg.tabId || (sender.tab && sender.tab.id);
+    if (!tabId) return;
+    applySpeedAcrossTab(tabId, msg.speed, { manual: true, silent: false }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (msg.type === 'TAB_RESET_SPEED') {
+    const tabId = msg.tabId || (sender.tab && sender.tab.id);
+    if (!tabId) return;
+    resetSpeedAcrossTab(tabId, { manual: true }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (msg.type === 'SET_SITE_DEFAULT') {
+    (async () => {
+      const saved = await setSiteDefault(msg.host, msg.speed);
+      if (!saved) {
+        sendResponse({ ok: false, error: 'رابط الموقع غير صالح' });
+        return;
+      }
+      // إذا كان التبويب الحالي على نفس الموقع، نطبّق السرعة عليه مباشرة أيضاً
+      if (msg.tabId && msg.applyToTab) {
+        await applySpeedAcrossTab(msg.tabId, saved.speed, {
+          host: saved.host,
+          manual: false,
+          silent: false
+        });
+      }
+      sendResponse({ ok: true, ...saved });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'REMOVE_SITE_DEFAULT') {
+    (async () => {
+      const removed = await removeSiteDefault(msg.host);
+      if (!removed) {
+        sendResponse({ ok: false });
+        return;
+      }
+      // إذا كان التبويب الحالي يستخدم السرعة الافتراضية فقط (غير مخصصة يدوياً)، نرجعه لـ 1x
+      if (msg.tabId && msg.currentHost === removed.host) {
+        const st = await getTabState(msg.tabId);
+        if (!st || !st.manual) {
+          await resetSpeedAcrossTab(msg.tabId, { host: removed.host, manual: false });
+          await saveTabState(msg.tabId, null);
+        }
+      }
+      sendResponse({ ok: true, ...removed });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'TAB_GET_STATUS') {
+    const tabId = msg.tabId;
+    if (!tabId) return;
+    (async () => {
+      let tabUrl = '';
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        tabUrl = (tab && tab.url) || '';
+      } catch (_) {}
+
+      const resolved = await resolveEffectiveSpeedForTab(tabId, tabUrl);
+
+      await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: 'MAIN',
+        files: ['page-hook.js']
+      }).catch(() => {});
+
+      await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['content.js']
+      }).catch(() => {});
+
+      // إذا كان للموقع سرعة افتراضية ولم تكن مطبّقة على الإطارات بعد، نطبّقها بهدوء
+      if (typeof resolved.speed === 'number' && resolved.source === 'site') {
+        await applySpeedAcrossTab(tabId, resolved.speed, {
+          host: resolved.host,
+          manual: false,
+          silent: true
+        });
+      }
+
+      const mainResults = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: 'MAIN',
+        func: () => (window.__tabSpeedMainControl ? window.__tabSpeedMainControl.getStatus() : null)
+      }).catch(() => []);
+
+      const isoResults = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => (window.__tabVideoSpeedController ? window.__tabVideoSpeedController.getStatus() : null)
+      }).catch(() => []);
+
+      const countMain = Array.isArray(mainResults)
+        ? mainResults.reduce((s, r) => s + ((r && r.result && r.result.count) || 0), 0)
+        : 0;
+      const countIso = Array.isArray(isoResults)
+        ? isoResults.reduce((s, r) => s + ((r && r.result && r.result.videoCount) || 0), 0)
+        : 0;
+
+      let currentRate = 1;
+      for (const r of isoResults || []) {
+        if (r && r.result && r.result.videoCount > 0 && r.result.currentRate) {
+          currentRate = r.result.currentRate;
+          break;
+        }
+      }
+
+      sendResponse({
+        activeSpeed: resolved.speed,
+        source: resolved.source,
+        currentRate: resolved.speed !== null ? resolved.speed : currentRate,
+        videoCount: Math.max(countMain, countIso),
+        host: resolved.host,
+        siteDefault: resolved.siteDefault,
+        siteDefaults: resolved.siteDefaults
+      });
+    })();
+    return true;
+  }
+});

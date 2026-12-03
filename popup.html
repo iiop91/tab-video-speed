@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="title-group">
+        <h1>مُسرّع التبويب</h1>
+        <span class="subtitle">لهذه الصفحة فقط</span>
+      </div>
+      <span id="statusPill" class="pill off">1.0x</span>
+    </header>
+
+    <section class="panel">
+      <div class="speed-row">
+        <button id="minusBtn" class="icon-btn" title="تبطيء 0.25x-" aria-label="تبطيء">−</button>
+
+        <div class="readout-wrap" id="readoutWrap" title="اضغط لكتابة سرعة مخصصة">
+          <div id="speedDisplay" class="speed-readout">
+            <span id="speedValue">1.0</span><span class="unit">x</span>
+          </div>
+          <input
+            id="customSpeedInput"
+            class="custom-speed-input hidden"
+            type="number"
+            min="0.25"
+            max="16"
+            step="0.05"
+            aria-label="سرعة مخصصة"
+          />
+        </div>
+
+        <button id="plusBtn" class="icon-btn" title="تسريع 0.25x+" aria-label="تسريع">+</button>
+      </div>
+
+      <div class="slider-wrap">
+        <input
+          id="speedSlider"
+          type="range"
+          min="0.25"
+          max="8"
+          step="0.25"
+          value="1"
+          aria-label="شريط السرعة"
+        />
+        <div class="slider-ticks">
+          <span>0.25</span>
+          <span>1x</span>
+          <span>2x</span>
+          <span>4x</span>
+          <span>6x</span>
+          <span>8x</span>
+        </div>
+      </div>
+
+      <div class="presets">
+        <button class="preset-btn" data-speed="1">1x</button>
+        <button class="preset-btn" data-speed="1.25">1.25x</button>
+        <button class="preset-btn" data-speed="1.5">1.5x</button>
+        <button class="preset-btn" data-speed="1.75">1.75x</button>
+        <button class="preset-btn" data-speed="2">2x</button>
+        <button class="preset-btn" data-speed="2.5">2.5x</button>
+        <button class="preset-btn" data-speed="3">3x</button>
+        <button class="preset-btn" data-speed="4">4x</button>
+        <button class="preset-btn" data-speed="8">8x</button>
+        <button class="preset-btn" data-speed="16">16x</button>
+      </div>
+
+      <div class="bottom-controls">
+        <button id="fineMinusBtn" class="subtle-btn">-0.1x</button>
+        <button id="resetBtn" class="subtle-btn reset-btn">إرجاع 1x</button>
+        <button id="finePlusBtn" class="subtle-btn">+0.1x</button>
+      </div>
+    </section>
+
+    <section class="panel site-panel">
+      <div class="site-current" id="siteCurrentRow">
+        <div class="site-meta">
+          <span class="site-label">الافتراضي لهذا الموقع</span>
+          <span id="currentHostText" class="site-host">—</span>
+        </div>
+        <div class="site-actions">
+          <button id="saveSiteBtn" class="action-btn">حفظ</button>
+          <button id="removeSiteBtn" class="action-btn danger hidden">حذف</button>
+        </div>
+      </div>
+
+      <button id="toggleSitesBtn" class="drawer-toggle" type="button">
+        <span id="savedSitesLabel">المواقع المحفوظة (0)</span>
+        <span id="drawerArrow" class="arrow">▾</span>
+      </button>
+
+      <div id="sitesDrawer" class="sites-drawer hidden">
+        <div id="sitesList" class="sites-list"></div>
+
+        <form id="addSiteForm" class="add-site-form">
+          <input
+            id="newSiteHost"
+            type="text"
+            placeholder="مثال: youtube.com"
+            autocomplete="off"
+            required
+          />
+          <input
+            id="newSiteSpeed"
+            type="number"
+            min="0.25"
+            max="16"
+            step="0.05"
+            value="2"
+            required
+          />
+          <button type="submit" class="action-btn">إضافة</button>
+        </form>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div class="status-line">
+        <span id="infoDot" class="dot"></span>
+        <span id="infoText">جاري الفحص...</span>
+      </div>
+      <div class="shortcuts">
+        <span><kbd>Alt</kbd>+<kbd>]</kbd> تسريع</span>
+        <span><kbd>Alt</kbd>+<kbd>[</kbd> تبطيء</span>
+        <span><kbd>Alt</kbd>+<kbd>\</kbd> 1x</span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
