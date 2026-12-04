@@ -230,14 +230,83 @@ function commitCustomSpeed() {
 
 customSpeedInput.addEventListener('blur', commitCustomSpeed);
 customSpeedInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') {
     e.preventDefault();
     customSpeedInput.blur();
-  } else if (e.key === 'Escape') {
+  } else if (e.code === 'Escape') {
     customSpeedInput.classList.add('hidden');
     speedDisplayEl.classList.remove('hidden');
   }
 });
+
+// دعم نفس اختصارات لوحة المفاتيح عبر event.code (بزر Alt الأيمن فقط) حتى لو كانت نافذة الإضافة مفتوحة
+let popupRightAltPressed = false;
+
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.code === 'AltRight' || e.key === 'AltGraph') {
+      popupRightAltPressed = true;
+    }
+  },
+  { capture: true }
+);
+
+window.addEventListener(
+  'keyup',
+  (e) => {
+    if (e.code === 'AltRight' || e.key === 'AltGraph') {
+      popupRightAltPressed = false;
+    }
+  },
+  { capture: true }
+);
+
+window.addEventListener('blur', () => {
+  popupRightAltPressed = false;
+});
+
+window.addEventListener(
+  'keydown',
+  (e) => {
+    const target = e.target;
+    if (target instanceof Element) {
+      const tag = target.tagName;
+      if (tag === 'TEXTAREA' || (target instanceof HTMLElement && target.isContentEditable)) {
+        return;
+      }
+      if (tag === 'INPUT') {
+        const type = (target.getAttribute('type') || 'text').toLowerCase();
+        if (type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'submit') {
+          return;
+        }
+      }
+    }
+
+    const isAltGraph = typeof e.getModifierState === 'function' && e.getModifierState('AltGraph');
+    if (!e.altKey && !isAltGraph) {
+      popupRightAltPressed = false;
+      return;
+    }
+
+    if (!e.metaKey && (popupRightAltPressed || isAltGraph)) {
+      if (e.code === 'BracketRight') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applySpeed(currentSpeed + 0.25);
+      } else if (e.code === 'BracketLeft') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applySpeed(currentSpeed - 0.25);
+      } else if (e.code === 'Backslash' || e.code === 'IntlBackslash') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        resetSpeed();
+      }
+    }
+  },
+  { capture: true }
+);
 
 minusBtn.addEventListener('click', () => applySpeed(currentSpeed - 0.25));
 plusBtn.addEventListener('click', () => applySpeed(currentSpeed + 0.25));

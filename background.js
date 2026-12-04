@@ -1,6 +1,19 @@
-// إدارة السرعة: معزولة لكل تبويب + دعم سرعة افتراضية محفوظة لكل موقع
+// إدارة السرعة: معزولة لكل تبويب + دعم سرعة افتراضية محفوظة لكل موقع + دعم اختصارات متزامنة عبر جميع الإطارات
 
 const SITE_DEFAULTS_KEY = 'siteDefaults';
+const tabQueues = new Map();
+
+function enqueueTabOperation(tabId, operation) {
+  const prev = tabQueues.get(tabId) || Promise.resolve();
+  const next = prev.then(operation, operation);
+  tabQueues.set(tabId, next);
+  next.finally(() => {
+    if (tabQueues.get(tabId) === next) {
+      tabQueues.delete(tabId);
+    }
+  });
+  return next;
+}
 
 function tabKey(tabId) {
   return `tab_state_${tabId}`;
@@ -124,6 +137,39 @@ async function updateTabBadge(tabId, speed, isActive) {
   } catch (_) {}
 }
 
+async function ensureScriptsInTab(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    world: 'MAIN',
+    files: ['page-hook.js']
+  }).catch(() => {});
+
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    files: ['content.js']
+  }).catch(() => {});
+}
+
+// حقن السكربتات تلقائياً في التبويبات المفتوحة مسبقاً فور تثبيت أو تحديث الإضافة حتى تعمل الاختصارات مباشرة دون تحديث الصفحة
+async function injectIntoExistingTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const tab of tabs) {
+      if (tab && tab.id) {
+        ensureScriptsInTab(tab.id);
+      }
+    }
+  } catch (_) {}
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  injectIntoExistingTabs();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  injectIntoExistingTabs();
+});
+
 async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, silent = false } = {}) {
   const cleanSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
   let resolvedHost = host;
@@ -137,16 +183,14 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
   await saveTabState(tabId, { speed: cleanSpeed, host: resolvedHost, manual });
   await updateTabBadge(tabId, cleanSpeed, true);
 
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    world: 'MAIN',
-    files: ['page-hook.js']
+  // إرسال فوري لجميع الإطارات النشطة في التبويب (يشمل iframes و about:blank)
+  await chrome.tabs.sendMessage(tabId, {
+    type: 'APPLY_TAB_SPEED',
+    speed: cleanSpeed,
+    silent
   }).catch(() => {});
 
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    files: ['content.js']
-  }).catch(() => {});
+  await ensureScriptsInTab(tabId);
 
   const mainResults = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
@@ -194,6 +238,11 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true } = {}) {
   await saveTabState(tabId, { speed: null, host: resolvedHost, manual });
   await updateTabBadge(tabId, 1, false);
 
+  await chrome.tabs.sendMessage(tabId, {
+    type: 'APPLY_TAB_RESET',
+    silent: false
+  }).catch(() => {});
+
   await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     world: 'MAIN',
@@ -224,9 +273,10 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true } = {}) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   saveTabState(tabId, null);
+  tabQueues.delete(tabId);
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!changeInfo.url) return;
   const newHost = normalizeHost(changeInfo.url);
   const existing = await getTabState(tabId);
@@ -275,17 +325,50 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'TAB_STEP_SPEED') {
+    const tabId = msg.tabId || (sender.tab && sender.tab.id);
+    if (!tabId) return;
+    const delta = Number(msg.delta) || 0;
+    enqueueTabOperation(tabId, async () => {
+      let tabUrl = (sender.tab && sender.tab.url) || '';
+      if (!tabUrl) {
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          tabUrl = (tab && tab.url) || '';
+        } catch (_) {}
+      }
+      const resolved = await resolveEffectiveSpeedForTab(tabId, tabUrl);
+      const base =
+        typeof resolved.speed === 'number'
+          ? resolved.speed
+          : typeof msg.fallbackBase === 'number' && msg.fallbackBase > 0
+            ? msg.fallbackBase
+            : 1;
+      const nextSpeed = Math.max(0.25, Math.min(16, Math.round((base + delta) * 100) / 100));
+      return applySpeedAcrossTab(tabId, nextSpeed, {
+        host: resolved.host,
+        manual: true,
+        silent: false
+      });
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
   if (msg.type === 'TAB_SET_SPEED') {
     const tabId = msg.tabId || (sender.tab && sender.tab.id);
     if (!tabId) return;
-    applySpeedAcrossTab(tabId, msg.speed, { manual: true, silent: false }).then((res) => sendResponse(res));
+    enqueueTabOperation(tabId, () =>
+      applySpeedAcrossTab(tabId, msg.speed, { manual: true, silent: false })
+    ).then((res) => sendResponse(res));
     return true;
   }
 
   if (msg.type === 'TAB_RESET_SPEED') {
     const tabId = msg.tabId || (sender.tab && sender.tab.id);
     if (!tabId) return;
-    resetSpeedAcrossTab(tabId, { manual: true }).then((res) => sendResponse(res));
+    enqueueTabOperation(tabId, () =>
+      resetSpeedAcrossTab(tabId, { manual: true })
+    ).then((res) => sendResponse(res));
     return true;
   }
 
@@ -296,13 +379,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: 'رابط الموقع غير صالح' });
         return;
       }
-      // إذا كان التبويب الحالي على نفس الموقع، نطبّق السرعة عليه مباشرة أيضاً
       if (msg.tabId && msg.applyToTab) {
-        await applySpeedAcrossTab(msg.tabId, saved.speed, {
-          host: saved.host,
-          manual: false,
-          silent: false
-        });
+        await enqueueTabOperation(msg.tabId, () =>
+          applySpeedAcrossTab(msg.tabId, saved.speed, {
+            host: saved.host,
+            manual: false,
+            silent: false
+          })
+        );
       }
       sendResponse({ ok: true, ...saved });
     })();
@@ -316,12 +400,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false });
         return;
       }
-      // إذا كان التبويب الحالي يستخدم السرعة الافتراضية فقط (غير مخصصة يدوياً)، نرجعه لـ 1x
       if (msg.tabId && msg.currentHost === removed.host) {
         const st = await getTabState(msg.tabId);
         if (!st || !st.manual) {
-          await resetSpeedAcrossTab(msg.tabId, { host: removed.host, manual: false });
-          await saveTabState(msg.tabId, null);
+          await enqueueTabOperation(msg.tabId, async () => {
+            await resetSpeedAcrossTab(msg.tabId, { host: removed.host, manual: false });
+            await saveTabState(msg.tabId, null);
+          });
         }
       }
       sendResponse({ ok: true, ...removed });
@@ -340,19 +425,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } catch (_) {}
 
       const resolved = await resolveEffectiveSpeedForTab(tabId, tabUrl);
+      await ensureScriptsInTab(tabId);
 
-      await chrome.scripting.executeScript({
-        target: { tabId, allFrames: true },
-        world: 'MAIN',
-        files: ['page-hook.js']
-      }).catch(() => {});
-
-      await chrome.scripting.executeScript({
-        target: { tabId, allFrames: true },
-        files: ['content.js']
-      }).catch(() => {});
-
-      // إذا كان للموقع سرعة افتراضية ولم تكن مطبّقة على الإطارات بعد، نطبّقها بهدوء
       if (typeof resolved.speed === 'number' && resolved.source === 'site') {
         await applySpeedAcrossTab(tabId, resolved.speed, {
           host: resolved.host,

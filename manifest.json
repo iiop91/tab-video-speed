@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "مُسرّع التبويب | تسريع الفيديو لصفحة واحدة",
-  "version": "2.2.0",
+  "version": "2.3.1",
   "description": "تسريع جميع مقاطع الفيديو (بما فيها مشغلات الكورسات المحمية وShadow DOM وiframes) في التبويب المحدد فقط دون التأثير على الصفحات الأخرى.",
   "icons": {
     "16": "icons/icon16.png",
@@ -11,7 +11,8 @@
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "<all_urls>"
