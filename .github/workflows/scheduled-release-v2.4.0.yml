@@ -1,0 +1,67 @@
+name: Scheduled Release v2.4.0
+
+on:
+  schedule:
+    # Monday, December 7, 2026 at 15:15 UTC (18:15 Saudi Arabia time +03:00)
+    - cron: '15 15 7 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-v2-4-0:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check if v2.4.0 is already published
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v2.4.0 >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "Release v2.4.0 is already published. Skipping."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge release/v2.4.0 into main
+        if: steps.check.outputs.already_published == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin release/v2.4.0
+          git merge origin/release/v2.4.0 -X theirs --no-edit -m "v2.4.0: Add per-YouTube-channel custom speed via chrome.storage.sync"
+          git push origin main
+
+      - name: Build ZIP and Publish GitHub Release v2.4.0
+        if: steps.check.outputs.already_published == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          zip -r TabVideoSpeed-v2.4.0.zip . -x ".git/*" ".github/*" "*.zip"
+          cat <<'EOF' > /tmp/release-notes.md
+          ### ما الجديد في الإصدار v2.4.0 (إصدار جديد)
+          - **حفظ سرعة مخصصة لقنوات يوتيوب محددة (`chrome.storage.sync`):** يمكنك الآن حفظ سرعة مفضلة لكل قناة يوتيوب وتُزامن تلقائياً عبر حسابك.
+          - **واجهة قنوات يوتيوب في النافذة المنبثقة (Popup):** يظهر اسم القناة الحالية تلقائياً عند فتح أي فيديو يوتيوب مع زر لحفظ/تحديث السرعة، وقائمة لإدارة وحذف القنوات المحفوظة.
+          - **دعم تنقلات يوتيوب (SPA) وShorts:** التعرف الفوري على القناة عبر `yt-navigate-finish` و`MutationObserver`.
+          - **التسريع التلقائي والإرجاع للوضع الطبيعي:** تُطبّق السرعة المحفوظة تلقائياً وتُثبّت عند `loadeddata` و`play`، وتعود السرعة تلقائياً إلى `1.0x` لأي قناة غير محفوظة.
+
+          > حمّل ملف `TabVideoSpeed-v2.4.0.zip` بالأسفل، فك الضغط عنه، ثم حمّله عبر `chrome://extensions` ← **Load unpacked**.
+          EOF
+          gh release create v2.4.0 TabVideoSpeed-v2.4.0.zip \
+            --target main \
+            --title "Tab Video Speed v2.4.0 — إصدار جديد" \
+            --notes-file /tmp/release-notes.md \
+            --latest
+
+      - name: Clean up temporary release branch
+        if: steps.check.outputs.already_published == 'false'
+        run: |
+          git push origin --delete release/v2.4.0 || true
