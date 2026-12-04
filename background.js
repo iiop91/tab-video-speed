@@ -1,6 +1,7 @@
 // إدارة السرعة: معزولة لكل تبويب + دعم سرعة افتراضية محفوظة لكل موقع + دعم اختصارات متزامنة عبر جميع الإطارات
 
 const SITE_DEFAULTS_KEY = 'siteDefaults';
+const YT_CHANNELS_KEY = 'ytChannelSpeeds';
 const tabQueues = new Map();
 
 function enqueueTabOperation(tabId, operation) {
@@ -64,6 +65,57 @@ async function removeSiteDefault(host) {
   delete defaults[cleanHost];
   await chrome.storage.local.set({ [SITE_DEFAULTS_KEY]: defaults });
   return { host: cleanHost, siteDefaults: defaults };
+}
+
+function normalizeYtChannelId(rawId) {
+  if (!rawId || typeof rawId !== 'string') return null;
+  let id = rawId.trim();
+  if (!id) return null;
+  try {
+    if (/^https?:\/\//i.test(id)) {
+      const u = new URL(id);
+      id = u.pathname;
+    }
+  } catch (_) {}
+  id = id.replace(/^\/+/, '').replace(/\/+$/, '');
+  const match = id.match(/^(@[^/?#]+|channel\/[^/?#]+|c\/[^/?#]+|user\/[^/?#]+)/i);
+  if (!match) return null;
+  return match[1].toLowerCase();
+}
+
+async function getYtChannels() {
+  try {
+    const data = await chrome.storage.sync.get(YT_CHANNELS_KEY);
+    return data[YT_CHANNELS_KEY] && typeof data[YT_CHANNELS_KEY] === 'object'
+      ? data[YT_CHANNELS_KEY]
+      : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function setYtChannelSpeed(channelId, channelName, speed) {
+  const cleanId = normalizeYtChannelId(channelId);
+  if (!cleanId) return null;
+  const cleanSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
+  const cleanName = (channelName && String(channelName).trim()) || cleanId;
+  const channels = await getYtChannels();
+  channels[cleanId] = {
+    id: cleanId,
+    name: cleanName,
+    speed: cleanSpeed
+  };
+  await chrome.storage.sync.set({ [YT_CHANNELS_KEY]: channels });
+  return { id: cleanId, name: cleanName, speed: cleanSpeed, ytChannels: channels };
+}
+
+async function removeYtChannelSpeed(channelId) {
+  const cleanId = normalizeYtChannelId(channelId);
+  if (!cleanId) return null;
+  const channels = await getYtChannels();
+  delete channels[cleanId];
+  await chrome.storage.sync.set({ [YT_CHANNELS_KEY]: channels });
+  return { id: cleanId, ytChannels: channels };
 }
 
 async function getTabState(tabId) {
@@ -225,7 +277,7 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
   return { activeSpeed: cleanSpeed, videoCount: Math.max(countMain, countIso) };
 }
 
-async function resetSpeedAcrossTab(tabId, { host = null, manual = true } = {}) {
+async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent = false } = {}) {
   let resolvedHost = host;
   if (!resolvedHost) {
     try {
@@ -240,7 +292,7 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true } = {}) {
 
   await chrome.tabs.sendMessage(tabId, {
     type: 'APPLY_TAB_RESET',
-    silent: false
+    silent
   }).catch(() => {});
 
   await chrome.scripting.executeScript({
@@ -256,12 +308,13 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true } = {}) {
 
   const isoResults = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
-    func: () => {
+    func: (isSilent) => {
       if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.resetSpeed(false);
+        return window.__tabVideoSpeedController.resetSpeed(isSilent);
       }
       return null;
-    }
+    },
+    args: [silent]
   }).catch(() => []);
 
   const totalVideos = Array.isArray(isoResults)
@@ -372,6 +425,60 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'YT_AUTO_APPLY_SPEED') {
+    const tabId = msg.tabId || (sender.tab && sender.tab.id);
+    if (!tabId) return;
+    enqueueTabOperation(tabId, async () => {
+      if (typeof msg.speed === 'number') {
+        return applySpeedAcrossTab(tabId, msg.speed, {
+          host: 'youtube.com',
+          manual: false,
+          silent: Boolean(msg.silent)
+        });
+      }
+      return resetSpeedAcrossTab(tabId, { host: 'youtube.com', manual: false, silent: Boolean(msg.silent) });
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (msg.type === 'SET_YT_CHANNEL_SPEED') {
+    (async () => {
+      const saved = await setYtChannelSpeed(msg.channelId, msg.channelName, msg.speed);
+      if (!saved) {
+        sendResponse({ ok: false, error: 'معرّف القناة غير صالح' });
+        return;
+      }
+      if (msg.tabId && msg.applyToTab) {
+        await enqueueTabOperation(msg.tabId, () =>
+          applySpeedAcrossTab(msg.tabId, saved.speed, {
+            host: 'youtube.com',
+            manual: false,
+            silent: false
+          })
+        );
+      }
+      sendResponse({ ok: true, ...saved });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'REMOVE_YT_CHANNEL_SPEED') {
+    (async () => {
+      const removed = await removeYtChannelSpeed(msg.channelId);
+      if (!removed) {
+        sendResponse({ ok: false });
+        return;
+      }
+      if (msg.tabId && msg.currentChannelId && normalizeYtChannelId(msg.currentChannelId) === removed.id) {
+        await enqueueTabOperation(msg.tabId, () =>
+          resetSpeedAcrossTab(msg.tabId, { host: 'youtube.com', manual: false })
+        );
+      }
+      sendResponse({ ok: true, ...removed });
+    })();
+    return true;
+  }
+
   if (msg.type === 'SET_SITE_DEFAULT') {
     (async () => {
       const saved = await setSiteDefault(msg.host, msg.speed);
@@ -454,12 +561,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         : 0;
 
       let currentRate = 1;
+      let ytChannel = null;
       for (const r of isoResults || []) {
-        if (r && r.result && r.result.videoCount > 0 && r.result.currentRate) {
-          currentRate = r.result.currentRate;
-          break;
+        if (r && r.result) {
+          if (r.result.videoCount > 0 && r.result.currentRate && currentRate === 1) {
+            currentRate = r.result.currentRate;
+          }
+          if (r.result.ytChannel && !ytChannel) {
+            ytChannel = r.result.ytChannel;
+          }
         }
       }
+
+      const ytChannels = await getYtChannels();
 
       sendResponse({
         activeSpeed: resolved.speed,
@@ -468,7 +582,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         videoCount: Math.max(countMain, countIso),
         host: resolved.host,
         siteDefault: resolved.siteDefault,
-        siteDefaults: resolved.siteDefaults
+        siteDefaults: resolved.siteDefaults,
+        ytChannel,
+        ytChannels
       });
     })();
     return true;

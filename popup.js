@@ -25,11 +25,24 @@ const addSiteForm = document.getElementById('addSiteForm');
 const newSiteHostInput = document.getElementById('newSiteHost');
 const newSiteSpeedInput = document.getElementById('newSiteSpeed');
 
+const ytChannelPanel = document.getElementById('ytChannelPanel');
+const ytCurrentRow = document.getElementById('ytCurrentRow');
+const ytChannelNameText = document.getElementById('ytChannelNameText');
+const saveYtChannelBtn = document.getElementById('saveYtChannelBtn');
+const removeYtChannelBtn = document.getElementById('removeYtChannelBtn');
+const toggleYtChannelsBtn = document.getElementById('toggleYtChannelsBtn');
+const savedYtChannelsLabel = document.getElementById('savedYtChannelsLabel');
+const ytDrawerArrow = document.getElementById('ytDrawerArrow');
+const ytChannelsDrawer = document.getElementById('ytChannelsDrawer');
+const ytChannelsListEl = document.getElementById('ytChannelsList');
+
 let currentTabId = null;
 let currentSpeed = 1;
 let currentHost = null;
 let currentSiteDefault = null;
 let allSiteDefaults = {};
+let currentYtChannel = null;
+let allYtChannels = {};
 
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -138,6 +151,123 @@ function updateUI(speed, isActive, videoCount) {
   }
 
   renderSiteSection();
+  renderYtChannelsSection();
+}
+
+function renderYtChannelsSection() {
+  const entries = Object.entries(allYtChannels || {})
+    .map(([id, val]) => {
+      if (val && typeof val === 'object') {
+        return { id, name: val.name || id, speed: Number(val.speed) || 1 };
+      }
+      return { id, name: id, speed: Number(val) || 1 };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+
+  const hasCurrentChannel = Boolean(currentYtChannel && currentYtChannel.id);
+  if (!hasCurrentChannel && entries.length === 0) {
+    ytChannelPanel.classList.add('hidden');
+    return;
+  }
+
+  ytChannelPanel.classList.remove('hidden');
+
+  if (hasCurrentChannel) {
+    ytCurrentRow.classList.remove('hidden');
+    const savedEntry = allYtChannels[currentYtChannel.id];
+    const savedSpeed =
+      savedEntry && typeof savedEntry === 'object'
+        ? savedEntry.speed
+        : typeof savedEntry === 'number'
+          ? savedEntry
+          : null;
+
+    if (typeof savedSpeed === 'number') {
+      ytChannelNameText.textContent = `${currentYtChannel.name} (${formatSpeed(savedSpeed)}x)`;
+      const sameAsCurrent = Math.abs(savedSpeed - currentSpeed) < 0.001;
+      saveYtChannelBtn.textContent = sameAsCurrent ? 'محفوظ ✓' : `تحديث إلى ${formatSpeed(currentSpeed)}x`;
+      removeYtChannelBtn.classList.remove('hidden');
+    } else {
+      ytChannelNameText.textContent = currentYtChannel.name;
+      saveYtChannelBtn.textContent = `حفظ ${formatSpeed(currentSpeed)}x`;
+      removeYtChannelBtn.classList.add('hidden');
+    }
+  } else {
+    ytCurrentRow.classList.add('hidden');
+  }
+
+  savedYtChannelsLabel.textContent = `قنوات يوتيوب المحفوظة (${entries.length})`;
+  ytChannelsListEl.innerHTML = '';
+
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'sites-empty';
+    empty.textContent = 'لا توجد قنوات محفوظة بعد';
+    ytChannelsListEl.appendChild(empty);
+    return;
+  }
+
+  for (const ch of entries) {
+    const row = document.createElement('div');
+    row.className = 'site-item';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'yt-item-name';
+    nameSpan.textContent = ch.name;
+    nameSpan.title = ch.id;
+
+    const right = document.createElement('div');
+    right.className = 'site-item-right';
+
+    const spdSpan = document.createElement('span');
+    spdSpan.className = 'site-item-speed';
+    spdSpan.textContent = `${formatSpeed(ch.speed)}x`;
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'site-del-btn';
+    delBtn.type = 'button';
+    delBtn.title = 'حذف القناة';
+    delBtn.textContent = '×';
+    delBtn.addEventListener('click', () => handleRemoveYtChannel(ch.id));
+
+    right.appendChild(spdSpan);
+    right.appendChild(delBtn);
+    row.appendChild(nameSpan);
+    row.appendChild(right);
+    ytChannelsListEl.appendChild(row);
+  }
+}
+
+async function handleSaveYtChannel(channelId, channelName, speed) {
+  const res = await chrome.runtime.sendMessage({
+    type: 'SET_YT_CHANNEL_SPEED',
+    channelId,
+    channelName,
+    speed,
+    tabId: currentTabId,
+    applyToTab: true
+  });
+  if (res && res.ok) {
+    allYtChannels = res.ytChannels || {};
+    updateUI(res.speed, Math.abs(res.speed - 1) > 0.001, undefined);
+  }
+}
+
+async function handleRemoveYtChannel(channelId) {
+  const res = await chrome.runtime.sendMessage({
+    type: 'REMOVE_YT_CHANNEL_SPEED',
+    channelId,
+    tabId: currentTabId,
+    currentChannelId: currentYtChannel ? currentYtChannel.id : null
+  });
+  if (res && res.ok) {
+    allYtChannels = res.ytChannels || {};
+    if (currentYtChannel && currentYtChannel.id === res.id) {
+      updateUI(1, false, undefined);
+    } else {
+      renderYtChannelsSection();
+    }
+  }
 }
 
 async function applySpeed(speed) {
@@ -345,6 +475,21 @@ toggleSitesBtn.addEventListener('click', () => {
   drawerArrow.classList.toggle('open', !isHidden);
 });
 
+saveYtChannelBtn.addEventListener('click', () => {
+  if (!currentYtChannel || !currentYtChannel.id) return;
+  handleSaveYtChannel(currentYtChannel.id, currentYtChannel.name, currentSpeed);
+});
+
+removeYtChannelBtn.addEventListener('click', () => {
+  if (!currentYtChannel || !currentYtChannel.id) return;
+  handleRemoveYtChannel(currentYtChannel.id);
+});
+
+toggleYtChannelsBtn.addEventListener('click', () => {
+  const isHidden = ytChannelsDrawer.classList.toggle('hidden');
+  ytDrawerArrow.classList.toggle('open', !isHidden);
+});
+
 addSiteForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const hostVal = newSiteHostInput.value.trim();
@@ -370,6 +515,8 @@ addSiteForm.addEventListener('submit', async (e) => {
       currentHost = status.host || null;
       currentSiteDefault = typeof status.siteDefault === 'number' ? status.siteDefault : null;
       allSiteDefaults = status.siteDefaults || {};
+      currentYtChannel = status.ytChannel || null;
+      allYtChannels = status.ytChannels || {};
       const isActive = status.activeSpeed !== null && status.activeSpeed !== undefined;
       const speed = isActive ? status.activeSpeed : status.currentRate || 1;
       updateUI(speed, isActive, status.videoCount || 0);
