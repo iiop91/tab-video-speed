@@ -45,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          zip -r TabVideoSpeed-v2.4.0.zip . -x ".git/*" ".github/*" "*.zip"
+          zip -r TabVideoSpeed.zip . -x ".git/*" ".git" ".github/*" ".github" "*.zip"
           cat <<'EOF' > /tmp/release-notes.md
           ### ما الجديد في الإصدار v2.4.0 (إصدار جديد)
           - **حفظ سرعة مخصصة لقنوات يوتيوب محددة (`chrome.storage.sync`):** يمكنك الآن حفظ سرعة مفضلة لكل قناة يوتيوب وتُزامن تلقائياً عبر حسابك.
@@ -53,9 +53,9 @@ jobs:
           - **دعم تنقلات يوتيوب (SPA) وShorts:** التعرف الفوري على القناة عبر `yt-navigate-finish` و`MutationObserver`.
           - **التسريع التلقائي والإرجاع للوضع الطبيعي:** تُطبّق السرعة المحفوظة تلقائياً وتُثبّت عند `loadeddata` و`play`، وتعود السرعة تلقائياً إلى `1.0x` لأي قناة غير محفوظة.
 
-          > حمّل ملف `TabVideoSpeed-v2.4.0.zip` بالأسفل، فك الضغط عنه، ثم حمّله عبر `chrome://extensions` ← **Load unpacked**.
+          > حمّل ملف `TabVideoSpeed.zip` بالأسفل، فك الضغط داخل مجلد ثابت باسم `TabVideoSpeed` (واستبدل الملفات عند التحديث)، ثم اضغط **↻** في `chrome://extensions` (أو **Load unpacked** عند التثبيت الأول).
           EOF
-          gh release create v2.4.0 TabVideoSpeed-v2.4.0.zip \
+          gh release create v2.4.0 TabVideoSpeed.zip \
             --target main \
             --title "Tab Video Speed v2.4.0 — إصدار جديد" \
             --notes-file /tmp/release-notes.md \
