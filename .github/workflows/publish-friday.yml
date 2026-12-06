@@ -40,16 +40,16 @@ jobs:
 
       - name: Package extension ZIP
         if: steps.check.outputs.ready == 'true'
-        run: zip -r TabVideoSpeed-v2.5.0.zip . -x "*.git*" ".github/*" "TabVideoSpeed-v2.5.0.zip"
+        run: zip -r TabVideoSpeed.zip . -x ".git/*" ".git" ".github/*" ".github" "*.zip"
 
       - name: Create GitHub Release
         if: steps.check.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.5.0 TabVideoSpeed-v2.5.0.zip \
+          gh release create v2.5.0 TabVideoSpeed.zip \
             --title "الإصدار v2.5.0" \
-            --notes "المؤشر العائم الذكي (Smart OSD)، حساب الوقت المتبقي الفعلي، التحكم عبر Shift + عجلة الماوس، وواجهة مبسطة مع شاشة إعدادات مستقلة."
+            --notes "المؤشر العائم الذكي (Smart OSD)، حساب الوقت المتبقي الفعلي، التحكم عبر Shift + عجلة الماوس، فحص التحديثات التلقائي، وواجهة مبسطة مع شاشة إعدادات مستقلة."
 
       - name: Delete temporary branch
         if: steps.check.outputs.ready == 'true'
