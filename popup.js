@@ -3,6 +3,11 @@ const settingsViewEl = document.getElementById('settingsView');
 const openSettingsBtn = document.getElementById('openSettingsBtn');
 const closeSettingsBtn = document.getElementById('closeSettingsBtn');
 
+const updateBannerEl = document.getElementById('updateBanner');
+const updateBannerTextEl = document.getElementById('updateBannerText');
+const updateDownloadBtn = document.getElementById('updateDownloadBtn');
+const updateDismissBtn = document.getElementById('updateDismissBtn');
+
 const speedValueEl = document.getElementById('speedValue');
 const speedDisplayEl = document.getElementById('speedDisplay');
 const readoutWrapEl = document.getElementById('readoutWrap');
@@ -66,6 +71,21 @@ let allYtChannels = {};
 let cachedTimeInfo = null;
 let timePollInterval = null;
 let uiSettings = { ...DEFAULT_UI_SETTINGS };
+let pendingUpdateVersion = null;
+let pendingUpdateUrl = null;
+
+function renderUpdateBanner(hasUpdate, latestVersion, downloadUrl) {
+  if (hasUpdate && latestVersion && downloadUrl) {
+    pendingUpdateVersion = latestVersion;
+    pendingUpdateUrl = downloadUrl;
+    updateBannerTextEl.textContent = `يتوفر تحديث v${latestVersion}`;
+    updateBannerEl.classList.remove('hidden');
+  } else {
+    pendingUpdateVersion = null;
+    pendingUpdateUrl = null;
+    updateBannerEl.classList.add('hidden');
+  }
+}
 
 function openSettingsView() {
   mainViewEl.classList.add('hidden');
@@ -533,6 +553,21 @@ async function handleRemoveSiteDefault(host) {
 openSettingsBtn.addEventListener('click', openSettingsView);
 closeSettingsBtn.addEventListener('click', closeSettingsView);
 
+// شريط التحديث التلقائي
+updateDownloadBtn.addEventListener('click', () => {
+  if (!pendingUpdateUrl) return;
+  try {
+    chrome.tabs.create({ url: pendingUpdateUrl });
+  } catch (_) {}
+});
+
+updateDismissBtn.addEventListener('click', () => {
+  const ver = pendingUpdateVersion;
+  renderUpdateBanner(false, null, null);
+  if (!ver) return;
+  chrome.runtime.sendMessage({ type: 'DISMISS_UPDATE_NOTICE', version: ver }).catch(() => {});
+});
+
 // تعديل السرعة بالضغط المباشر على الرقم
 readoutWrapEl.addEventListener('click', () => {
   if (!customSpeedInput.classList.contains('hidden')) return;
@@ -727,6 +762,7 @@ addSiteForm.addEventListener('submit', async (e) => {
       currentYtChannel = status.ytChannel || null;
       allYtChannels = status.ytChannels || {};
       cachedTimeInfo = status.timeInfo || null;
+      renderUpdateBanner(status.hasUpdate, status.latestVersion, status.downloadUrl);
       const isActive = status.activeSpeed !== null && status.activeSpeed !== undefined;
       const speed = isActive ? status.activeSpeed : status.currentRate || 1;
       updateUI(speed, isActive, status.videoCount || 0);

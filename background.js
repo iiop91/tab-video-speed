@@ -2,7 +2,101 @@
 
 const SITE_DEFAULTS_KEY = 'siteDefaults';
 const YT_CHANNELS_KEY = 'ytChannelSpeeds';
+const GITHUB_REPO = 'iiop91/tab-video-speed';
+const UPDATE_CACHE_KEY = 'githubUpdateCache';
+const UPDATE_DISMISSED_KEY = 'dismissedUpdateVersion';
+const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const UPDATE_FAIL_RETRY_MS = 15 * 60 * 1000;
 const tabQueues = new Map();
+
+function normalizeVersion(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw.trim().replace(/^v/i, '').split('-')[0].trim();
+}
+
+function compareVersions(a, b) {
+  const pa = normalizeVersion(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b).split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+async function checkForGitHubUpdate() {
+  const emptyResult = { hasUpdate: false, latestVersion: null, downloadUrl: null };
+  try {
+    const currentVersion = normalizeVersion(chrome.runtime.getManifest().version || '0.0.0');
+    const stored = await chrome.storage.local.get([UPDATE_CACHE_KEY, UPDATE_DISMISSED_KEY]);
+    const cache = stored && stored[UPDATE_CACHE_KEY] && typeof stored[UPDATE_CACHE_KEY] === 'object'
+      ? stored[UPDATE_CACHE_KEY]
+      : {};
+    const dismissedVersion = normalizeVersion(stored && stored[UPDATE_DISMISSED_KEY]);
+
+    const now = Date.now();
+    const isCacheFresh = typeof cache.checkedAt === 'number' && (now - cache.checkedAt) < UPDATE_CHECK_INTERVAL_MS;
+    const isRecentFail = typeof cache.lastFailedAt === 'number' && (now - cache.lastFailedAt) < UPDATE_FAIL_RETRY_MS;
+
+    let latestVersion = normalizeVersion(cache.latestVersion);
+    let downloadUrl = typeof cache.downloadUrl === 'string' ? cache.downloadUrl : null;
+
+    if (!isCacheFresh && !isRecentFail) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+          method: 'GET',
+          headers: { Accept: 'application/vnd.github+json' },
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const data = await res.json();
+          const fetchedVer = normalizeVersion(data && data.tag_name);
+          const fetchedUrl =
+            (data && typeof data.html_url === 'string' && data.html_url) ||
+            `https://github.com/${GITHUB_REPO}/releases/latest`;
+          if (fetchedVer) {
+            latestVersion = fetchedVer;
+            downloadUrl = fetchedUrl;
+            await chrome.storage.local.set({
+              [UPDATE_CACHE_KEY]: {
+                checkedAt: now,
+                latestVersion,
+                downloadUrl
+              }
+            });
+          }
+        } else {
+          await chrome.storage.local.set({
+            [UPDATE_CACHE_KEY]: { ...cache, lastFailedAt: now }
+          });
+        }
+      } catch (_) {
+        clearTimeout(timeoutId);
+        await chrome.storage.local.set({
+          [UPDATE_CACHE_KEY]: { ...cache, lastFailedAt: now }
+        }).catch(() => {});
+      }
+    }
+
+    if (!latestVersion) return emptyResult;
+    const isNewer = compareVersions(latestVersion, currentVersion) > 0;
+    const isDismissed = Boolean(dismissedVersion && dismissedVersion === latestVersion);
+    return {
+      hasUpdate: isNewer && !isDismissed,
+      latestVersion,
+      downloadUrl: downloadUrl || `https://github.com/${GITHUB_REPO}/releases/latest`
+    };
+  } catch (_) {
+    return emptyResult;
+  }
+}
 
 function enqueueTabOperation(tabId, operation) {
   const prev = tabQueues.get(tabId) || Promise.resolve();
@@ -557,10 +651,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'DISMISS_UPDATE_NOTICE') {
+    const cleanVer = normalizeVersion(msg.version);
+    if (!cleanVer) {
+      sendResponse({ ok: false });
+      return;
+    }
+    chrome.storage.local
+      .set({ [UPDATE_DISMISSED_KEY]: cleanVer })
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (msg.type === 'TAB_GET_STATUS') {
     const tabId = msg.tabId;
     if (!tabId) return;
     (async () => {
+      const updatePromise = checkForGitHubUpdate();
       let tabUrl = '';
       try {
         const tab = await chrome.tabs.get(tabId);
@@ -621,6 +729,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       const ytChannels = await getYtChannels();
+      const updateInfo = await updatePromise;
 
       sendResponse({
         activeSpeed: resolved.speed,
@@ -632,7 +741,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         siteDefaults: resolved.siteDefaults,
         ytChannel,
         ytChannels,
-        timeInfo: bestTimeInfo || { hasVideo: false }
+        timeInfo: bestTimeInfo || { hasVideo: false },
+        hasUpdate: Boolean(updateInfo && updateInfo.hasUpdate),
+        latestVersion: (updateInfo && updateInfo.latestVersion) || null,
+        downloadUrl: (updateInfo && updateInfo.downloadUrl) || null
       });
     })();
     return true;
