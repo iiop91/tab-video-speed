@@ -1,0 +1,56 @@
+name: Scheduled Release v2.5.0
+
+on:
+  schedule:
+    # الجمعة 11 ديسمبر الساعة 4:00 عصراً بتوقيت السعودية (13:00 UTC)
+    - cron: '0 13 11 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify branch and tag
+        id: check
+        run: |
+          if git ls-remote --exit-code --heads origin release-v2.5.0 >/dev/null 2>&1 && \
+             ! git ls-remote --exit-code --tags origin v2.5.0 >/dev/null 2>&1; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge update into main
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin release-v2.5.0
+          git merge --no-ff origin/release-v2.5.0 -m "Release v2.5.0"
+          git tag v2.5.0
+          git push origin main --tags
+
+      - name: Package extension ZIP
+        if: steps.check.outputs.ready == 'true'
+        run: zip -r TabVideoSpeed-v2.5.0.zip . -x "*.git*" ".github/*" "TabVideoSpeed-v2.5.0.zip"
+
+      - name: Create GitHub Release
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v2.5.0 TabVideoSpeed-v2.5.0.zip \
+            --title "الإصدار v2.5.0" \
+            --notes "المؤشر العائم الذكي (Smart OSD)، حساب الوقت المتبقي الفعلي، التحكم عبر Shift + عجلة الماوس، وواجهة مبسطة مع شاشة إعدادات مستقلة."
+
+      - name: Delete temporary branch
+        if: steps.check.outputs.ready == 'true'
+        run: git push origin --delete release-v2.5.0
