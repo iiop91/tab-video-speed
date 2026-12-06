@@ -5,6 +5,10 @@
 ## المميزات
 - **عزل كامل لكل صفحة (Per-Tab):** افتح صفحتين جنب بعض (حتى لو نفس الموقع) وسرّع واحدة فقط بينما تبقى الثانية على `1x`.
 - **دعم جميع المشغلات:** تعمل مع يوتيوب ومنصات الكورسات المحمية، بما فيها الفيديوهات داخل `iframe` و`Shadow DOM` المفتوح والمغلق.
+- **المؤشر العائم الذكي (Smart OSD):** مؤشر زجاجي أنيق ومعزول بـ `Shadow DOM` يظهر فوق الفيديو (ويدعم وضع ملء الشاشة `Fullscreen`) لعرض السرعة الحالية والوقت المتبقي الفعلي تلقائياً مع إمكانية تخصيص موضعه أو إيقافه.
+- **حساب الوقت المتبقي الفعلي (Adjusted Time Remaining):** عرض فوري للوقت المتبقي الحقيقي حسب السرعة الحالية مع الوقت الموفّر ووقت الانتهاء المتوقع (`ETA`) داخل نافذة الإضافة، وخيار عرض مصغّر داخل شريط مشغّل يوتيوب مع دعم البث المباشر.
+- **التحكم بالسرعة عبر `Shift + عجلة الماوس`:** غيّر سرعة الفيديو بسلاسة أثناء وجود المؤشر فوقه دون تمرير الصفحة (مع إمكانية تفعيله أو تعطيله من الإعدادات).
+- **واجهة مبسطة مع شاشة إعدادات مستقلة:** نافذة رئيسية نظيفة بدون ازدحام مع شريط حفظ سريع ذكي يتكيّف بين قناة يوتيوب والموقع الحالي، وشاشة إعدادات مستقلة للمؤشر العائم والمحفوظات.
 - **سرعة افتراضية لكل موقع:** احفظ سرعة افتراضية لأي موقع ليشتغل تلقائياً بها كل مرة، مع إمكانية إرجاع أي تبويب منفرد إلى `1x` بدون التأثير على باقي التبويبات.
 - **سرعة مخصصة لكل قناة يوتيوب:** احفظ سرعة خاصة لأي قناة يوتيوب عبر `chrome.storage.sync` لتُطبّق تلقائياً عند فتح أي فيديو من القناة، وتعود السرعة تلقائياً إلى `1.0x` للقنوات غير المحفوظة (مع دعم التنقل السلس SPA وShorts).
 - **تحكم مرن:** سرعات من `0.25x` حتى `16x` مع أزرار سريعة، ضبط دقيق (`±0.1x`)، وإمكانية كتابة أي رقم مخصص مباشرة.
@@ -19,14 +23,15 @@
 3. فعّل **وضع المطوّر (Developer mode)**.
 4. اضغط **تحميل إضافة غير محزّمة (Load unpacked)** واختر مجلد الإضافة.
 
-## اختصارات لوحة المفاتيح (داخل الصفحة النشطة فقط — بزر Alt الأيمن فقط)
+## اختصارات لوحة المفاتيح والماوس (داخل الصفحة النشطة فقط)
 | الاختصار | الوظيفة |
 | --- | --- |
 | `Right Alt + ]` (`د`) | زيادة السرعة `+0.25x` |
 | `Right Alt + [` (`ج`) | تقليل السرعة `-0.25x` |
 | `Right Alt + \` | إرجاع السرعة الطبيعية `1x` |
+| `Shift + عجلة الماوس` (فوق الفيديو) | زيادة/تقليل السرعة `±0.1x` |
 
 ---
 
 ## English Summary
-A minimal Manifest V3 browser extension for Chromium browsers (Chrome, Brave, Edge) that controls video playback speed **per tab** without affecting side-by-side windows, supports protected course players (`iframe` + open/closed `Shadow DOM`), and lets you save per-site default speeds locally with zero data collection.
+A minimal Manifest V3 browser extension for Chromium browsers (Chrome, Brave, Edge) that controls video playback speed **per tab** without affecting side-by-side windows, supports protected course players (`iframe` + open/closed `Shadow DOM`), includes a Shadow-DOM **Smart OSD** with **Adjusted Time Remaining** (in both popup and YouTube player), optional **Shift + Mouse Wheel** speed control, a clean popup with a dedicated Settings screen, per-site defaults, and synced per-YouTube-channel speeds — all locally with zero data collection.

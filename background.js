@@ -373,8 +373,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else {
         await updateTabBadge(tabId, 1, false);
       }
-      sendResponse({ speed: resolved.speed });
+      sendResponse({ speed: resolved.speed, source: resolved.source });
     });
+    return true;
+  }
+
+  if (msg.type === 'TAB_GET_TIME_INFO') {
+    const tabId = msg.tabId || (sender.tab && sender.tab.id);
+    if (!tabId) {
+      sendResponse({ hasVideo: false });
+      return;
+    }
+    chrome.scripting
+      .executeScript({
+        target: { tabId, allFrames: true },
+        func: () =>
+          window.__tabVideoSpeedController &&
+          typeof window.__tabVideoSpeedController.getVideoTimeInfo === 'function'
+            ? window.__tabVideoSpeedController.getVideoTimeInfo()
+            : null
+      })
+      .then((results) => {
+        let best = null;
+        for (const r of results || []) {
+          const info = r && r.result;
+          if (!info || !info.hasVideo) continue;
+          if (!best) {
+            best = info;
+            continue;
+          }
+          if (!info.paused && best.paused) {
+            best = info;
+          } else if (info.paused === best.paused && (info.area || 0) > (best.area || 0)) {
+            best = info;
+          }
+        }
+        sendResponse(best || { hasVideo: false });
+      })
+      .catch(() => sendResponse({ hasVideo: false }));
     return true;
   }
 
@@ -562,6 +598,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       let currentRate = 1;
       let ytChannel = null;
+      let bestTimeInfo = null;
       for (const r of isoResults || []) {
         if (r && r.result) {
           if (r.result.videoCount > 0 && r.result.currentRate && currentRate === 1) {
@@ -569,6 +606,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           if (r.result.ytChannel && !ytChannel) {
             ytChannel = r.result.ytChannel;
+          }
+          const ti = r.result.timeInfo;
+          if (ti && ti.hasVideo) {
+            if (
+              !bestTimeInfo ||
+              (!ti.paused && bestTimeInfo.paused) ||
+              (ti.paused === bestTimeInfo.paused && (ti.area || 0) > (bestTimeInfo.area || 0))
+            ) {
+              bestTimeInfo = ti;
+            }
           }
         }
       }
@@ -584,7 +631,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         siteDefault: resolved.siteDefault,
         siteDefaults: resolved.siteDefaults,
         ytChannel,
-        ytChannels
+        ytChannels,
+        timeInfo: bestTimeInfo || { hasVideo: false }
       });
     })();
     return true;

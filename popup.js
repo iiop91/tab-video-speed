@@ -1,3 +1,8 @@
+const mainViewEl = document.getElementById('mainView');
+const settingsViewEl = document.getElementById('settingsView');
+const openSettingsBtn = document.getElementById('openSettingsBtn');
+const closeSettingsBtn = document.getElementById('closeSettingsBtn');
+
 const speedValueEl = document.getElementById('speedValue');
 const speedDisplayEl = document.getElementById('speedDisplay');
 const readoutWrapEl = document.getElementById('readoutWrap');
@@ -13,28 +18,43 @@ const finePlusBtn = document.getElementById('finePlusBtn');
 const resetBtn = document.getElementById('resetBtn');
 const presetBtns = document.querySelectorAll('.preset-btn');
 
-const currentHostText = document.getElementById('currentHostText');
-const saveSiteBtn = document.getElementById('saveSiteBtn');
-const removeSiteBtn = document.getElementById('removeSiteBtn');
-const toggleSitesBtn = document.getElementById('toggleSitesBtn');
+const quickSaveBar = document.getElementById('quickSaveBar');
+const quickSaveBadge = document.getElementById('quickSaveBadge');
+const quickSaveTarget = document.getElementById('quickSaveTarget');
+const quickSaveBtn = document.getElementById('quickSaveBtn');
+const quickRemoveBtn = document.getElementById('quickRemoveBtn');
+
 const savedSitesLabel = document.getElementById('savedSitesLabel');
-const drawerArrow = document.getElementById('drawerArrow');
-const sitesDrawer = document.getElementById('sitesDrawer');
 const sitesListEl = document.getElementById('sitesList');
 const addSiteForm = document.getElementById('addSiteForm');
 const newSiteHostInput = document.getElementById('newSiteHost');
 const newSiteSpeedInput = document.getElementById('newSiteSpeed');
 
-const ytChannelPanel = document.getElementById('ytChannelPanel');
-const ytCurrentRow = document.getElementById('ytCurrentRow');
-const ytChannelNameText = document.getElementById('ytChannelNameText');
-const saveYtChannelBtn = document.getElementById('saveYtChannelBtn');
-const removeYtChannelBtn = document.getElementById('removeYtChannelBtn');
-const toggleYtChannelsBtn = document.getElementById('toggleYtChannelsBtn');
 const savedYtChannelsLabel = document.getElementById('savedYtChannelsLabel');
-const ytDrawerArrow = document.getElementById('ytDrawerArrow');
-const ytChannelsDrawer = document.getElementById('ytChannelsDrawer');
 const ytChannelsListEl = document.getElementById('ytChannelsList');
+
+const timeRemainingCard = document.getElementById('timeRemainingCard');
+const adjustedRemainingVal = document.getElementById('adjustedRemainingVal');
+const timeCardSubRow = document.getElementById('timeCardSubRow');
+const timeSavedText = document.getElementById('timeSavedText');
+const timeEtaText = document.getElementById('timeEtaText');
+
+const optOsdEnabled = document.getElementById('optOsdEnabled');
+const optOsdShowRemaining = document.getElementById('optOsdShowRemaining');
+const osdShowRemainingRow = document.getElementById('osdShowRemainingRow');
+const osdPositionRow = document.getElementById('osdPositionRow');
+const optShiftWheel = document.getElementById('optShiftWheel');
+const optYtInPlayer = document.getElementById('optYtInPlayer');
+const posBtns = document.querySelectorAll('.pos-btn');
+
+const UI_SETTINGS_KEY = 'tvsUiSettings';
+const DEFAULT_UI_SETTINGS = {
+  osdEnabled: true,
+  osdShowRemaining: true,
+  osdPosition: 'top-right',
+  shiftWheelSpeed: true,
+  ytInPlayerRemaining: true
+};
 
 let currentTabId = null;
 let currentSpeed = 1;
@@ -43,6 +63,37 @@ let currentSiteDefault = null;
 let allSiteDefaults = {};
 let currentYtChannel = null;
 let allYtChannels = {};
+let cachedTimeInfo = null;
+let timePollInterval = null;
+let uiSettings = { ...DEFAULT_UI_SETTINGS };
+
+function openSettingsView() {
+  mainViewEl.classList.add('hidden');
+  settingsViewEl.classList.remove('hidden');
+}
+
+function closeSettingsView() {
+  settingsViewEl.classList.add('hidden');
+  mainViewEl.classList.remove('hidden');
+}
+
+function isSettingsOpen() {
+  return !settingsViewEl.classList.contains('hidden');
+}
+
+function isTextInputFocused(target) {
+  const el = target instanceof Element ? target : document.activeElement;
+  if (!(el instanceof Element)) return false;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || (el instanceof HTMLElement && el.isContentEditable)) {
+    return true;
+  }
+  if (tag === 'INPUT') {
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'submit';
+  }
+  return false;
+}
 
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -65,26 +116,68 @@ function updateSliderFill(speed) {
   speedSliderEl.style.setProperty('--progress', `${pct}%`);
 }
 
-function renderSiteSection() {
-  if (!currentHost) {
-    currentHostText.textContent = 'غير متاح لهذه الصفحة';
-    saveSiteBtn.disabled = true;
-    removeSiteBtn.classList.add('hidden');
-  } else {
-    saveSiteBtn.disabled = false;
-    if (typeof currentSiteDefault === 'number') {
-      currentHostText.textContent = `${currentHost} (${formatSpeed(currentSiteDefault)}x)`;
-      const sameAsCurrent = Math.abs(currentSiteDefault - currentSpeed) < 0.001;
-      saveSiteBtn.textContent = sameAsCurrent ? 'محفوظ ✓' : `تحديث إلى ${formatSpeed(currentSpeed)}x`;
-      removeSiteBtn.classList.remove('hidden');
+function getSavedYtChannelSpeed(channelId) {
+  if (!channelId) return null;
+  const entry = allYtChannels && allYtChannels[channelId];
+  if (entry && typeof entry === 'object' && typeof entry.speed === 'number') {
+    return entry.speed;
+  }
+  return typeof entry === 'number' ? entry : null;
+}
+
+function renderQuickSaveBar() {
+  const hasYtChannel = Boolean(currentYtChannel && currentYtChannel.id);
+
+  if (hasYtChannel) {
+    quickSaveBar.classList.remove('hidden');
+    quickSaveBar.classList.add('yt-mode');
+    quickSaveBadge.textContent = 'قناة';
+    quickSaveBtn.classList.add('yt-save-btn');
+    quickSaveBtn.disabled = false;
+
+    const savedSpeed = getSavedYtChannelSpeed(currentYtChannel.id);
+    if (typeof savedSpeed === 'number') {
+      quickSaveTarget.textContent = `${currentYtChannel.name} (${formatSpeed(savedSpeed)}x)`;
+      quickSaveTarget.title = currentYtChannel.name;
+      const sameAsCurrent = Math.abs(savedSpeed - currentSpeed) < 0.001;
+      quickSaveBtn.textContent = sameAsCurrent ? 'محفوظ ✓' : `تحديث ${formatSpeed(currentSpeed)}x`;
+      quickRemoveBtn.classList.remove('hidden');
     } else {
-      currentHostText.textContent = currentHost;
-      saveSiteBtn.textContent = `حفظ ${formatSpeed(currentSpeed)}x`;
-      removeSiteBtn.classList.add('hidden');
+      quickSaveTarget.textContent = currentYtChannel.name;
+      quickSaveTarget.title = currentYtChannel.name;
+      quickSaveBtn.textContent = `حفظ ${formatSpeed(currentSpeed)}x`;
+      quickRemoveBtn.classList.add('hidden');
     }
+    return;
   }
 
-  const entries = Object.entries(allSiteDefaults).sort((a, b) => a[0].localeCompare(b[0]));
+  if (currentHost) {
+    quickSaveBar.classList.remove('hidden');
+    quickSaveBar.classList.remove('yt-mode');
+    quickSaveBadge.textContent = 'الموقع';
+    quickSaveBtn.classList.remove('yt-save-btn');
+    quickSaveBtn.disabled = false;
+
+    if (typeof currentSiteDefault === 'number') {
+      quickSaveTarget.textContent = `${currentHost} (${formatSpeed(currentSiteDefault)}x)`;
+      quickSaveTarget.title = currentHost;
+      const sameAsCurrent = Math.abs(currentSiteDefault - currentSpeed) < 0.001;
+      quickSaveBtn.textContent = sameAsCurrent ? 'محفوظ ✓' : `تحديث ${formatSpeed(currentSpeed)}x`;
+      quickRemoveBtn.classList.remove('hidden');
+    } else {
+      quickSaveTarget.textContent = currentHost;
+      quickSaveTarget.title = currentHost;
+      quickSaveBtn.textContent = `حفظ ${formatSpeed(currentSpeed)}x`;
+      quickRemoveBtn.classList.add('hidden');
+    }
+    return;
+  }
+
+  quickSaveBar.classList.add('hidden');
+}
+
+function renderSavedSitesList() {
+  const entries = Object.entries(allSiteDefaults || {}).sort((a, b) => a[0].localeCompare(b[0]));
   savedSitesLabel.textContent = `المواقع المحفوظة (${entries.length})`;
 
   sitesListEl.innerHTML = '';
@@ -126,35 +219,7 @@ function renderSiteSection() {
   }
 }
 
-function updateUI(speed, isActive, videoCount) {
-  currentSpeed = Number(speed) || 1;
-  const formatted = formatSpeed(currentSpeed);
-  speedValueEl.textContent = formatted;
-  updateSliderFill(currentSpeed);
-
-  statusPillEl.textContent = `${formatted}x`;
-  statusPillEl.className = isActive ? 'pill on' : 'pill off';
-
-  presetBtns.forEach((btn) => {
-    const s = Number(btn.dataset.speed);
-    btn.classList.toggle('active', Math.abs(s - currentSpeed) < 0.001 && (isActive || s === 1));
-  });
-
-  if (typeof videoCount === 'number') {
-    if (videoCount > 0) {
-      infoDotEl.classList.add('detected');
-      infoTextEl.textContent = `تم رصد ${videoCount} مشغّل فيديو في هذه الصفحة`;
-    } else {
-      infoDotEl.classList.remove('detected');
-      infoTextEl.textContent = 'جاهز للتسريع فور تشغيل الفيديو';
-    }
-  }
-
-  renderSiteSection();
-  renderYtChannelsSection();
-}
-
-function renderYtChannelsSection() {
+function renderSavedYtChannelsList() {
   const entries = Object.entries(allYtChannels || {})
     .map(([id, val]) => {
       if (val && typeof val === 'object') {
@@ -163,38 +228,6 @@ function renderYtChannelsSection() {
       return { id, name: id, speed: Number(val) || 1 };
     })
     .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-
-  const hasCurrentChannel = Boolean(currentYtChannel && currentYtChannel.id);
-  if (!hasCurrentChannel && entries.length === 0) {
-    ytChannelPanel.classList.add('hidden');
-    return;
-  }
-
-  ytChannelPanel.classList.remove('hidden');
-
-  if (hasCurrentChannel) {
-    ytCurrentRow.classList.remove('hidden');
-    const savedEntry = allYtChannels[currentYtChannel.id];
-    const savedSpeed =
-      savedEntry && typeof savedEntry === 'object'
-        ? savedEntry.speed
-        : typeof savedEntry === 'number'
-          ? savedEntry
-          : null;
-
-    if (typeof savedSpeed === 'number') {
-      ytChannelNameText.textContent = `${currentYtChannel.name} (${formatSpeed(savedSpeed)}x)`;
-      const sameAsCurrent = Math.abs(savedSpeed - currentSpeed) < 0.001;
-      saveYtChannelBtn.textContent = sameAsCurrent ? 'محفوظ ✓' : `تحديث إلى ${formatSpeed(currentSpeed)}x`;
-      removeYtChannelBtn.classList.remove('hidden');
-    } else {
-      ytChannelNameText.textContent = currentYtChannel.name;
-      saveYtChannelBtn.textContent = `حفظ ${formatSpeed(currentSpeed)}x`;
-      removeYtChannelBtn.classList.add('hidden');
-    }
-  } else {
-    ytCurrentRow.classList.add('hidden');
-  }
 
   savedYtChannelsLabel.textContent = `قنوات يوتيوب المحفوظة (${entries.length})`;
   ytChannelsListEl.innerHTML = '';
@@ -238,6 +271,162 @@ function renderYtChannelsSection() {
   }
 }
 
+function updateUI(speed, isActive, videoCount) {
+  currentSpeed = Number(speed) || 1;
+  const formatted = formatSpeed(currentSpeed);
+  speedValueEl.textContent = formatted;
+  updateSliderFill(currentSpeed);
+
+  statusPillEl.textContent = `${formatted}x`;
+  statusPillEl.className = isActive ? 'pill on' : 'pill off';
+
+  presetBtns.forEach((btn) => {
+    const s = Number(btn.dataset.speed);
+    btn.classList.toggle('active', Math.abs(s - currentSpeed) < 0.001 && (isActive || s === 1));
+  });
+
+  if (typeof videoCount === 'number') {
+    if (videoCount > 0) {
+      infoDotEl.classList.add('detected');
+      infoTextEl.textContent = `تم رصد ${videoCount} مشغّل فيديو في هذه الصفحة`;
+    } else {
+      infoDotEl.classList.remove('detected');
+      infoTextEl.textContent = 'جاهز للتسريع فور تشغيل الفيديو';
+    }
+  }
+
+  renderQuickSaveBar();
+  renderSavedSitesList();
+  renderSavedYtChannelsList();
+  renderTimeRemainingCard(currentSpeed);
+}
+
+function formatDurationClock(totalSeconds) {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '00:00';
+  const sec = Math.floor(totalSeconds);
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  const seconds = sec % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
+
+function formatEtaTime(timestampMs) {
+  try {
+    return new Date(timestampMs).toLocaleTimeString('ar-SA', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch (_) {
+    const d = new Date(timestampMs);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+}
+
+function renderTimeRemainingCard(overrideSpeed) {
+  if (!cachedTimeInfo || !cachedTimeInfo.hasVideo) {
+    timeRemainingCard.classList.add('hidden');
+    return;
+  }
+
+  timeRemainingCard.classList.remove('hidden');
+
+  if (cachedTimeInfo.isLive || !Number.isFinite(cachedTimeInfo.duration) || cachedTimeInfo.duration <= 0) {
+    adjustedRemainingVal.textContent = 'بث مباشر / Live';
+    adjustedRemainingVal.classList.add('live-pill');
+    timeCardSubRow.classList.add('hidden');
+    return;
+  }
+
+  adjustedRemainingVal.classList.remove('live-pill');
+  timeCardSubRow.classList.remove('hidden');
+
+  const rate = Math.max(0.25, Math.min(16, Number(overrideSpeed) || currentSpeed || cachedTimeInfo.playbackRate || 1));
+  const rawRemaining = Math.max(0, cachedTimeInfo.duration - (cachedTimeInfo.currentTime || 0));
+  const adjustedRemaining = rawRemaining / rate;
+  const timeSaved = rate > 1.001 ? Math.max(0, rawRemaining - adjustedRemaining) : 0;
+  const etaMs = Date.now() + adjustedRemaining * 1000;
+
+  adjustedRemainingVal.textContent = formatDurationClock(adjustedRemaining);
+
+  if (timeSaved >= 1) {
+    timeSavedText.textContent = `وفّرت ${formatDurationClock(timeSaved)}`;
+    timeSavedText.classList.remove('hidden');
+  } else {
+    timeSavedText.textContent = '';
+    timeSavedText.classList.add('hidden');
+  }
+
+  timeEtaText.textContent = `ينتهي ${formatEtaTime(etaMs)}`;
+}
+
+async function pollVideoTimeInfo() {
+  if (!currentTabId) return;
+  try {
+    const info = await chrome.runtime.sendMessage({
+      type: 'TAB_GET_TIME_INFO',
+      tabId: currentTabId
+    });
+    if (info) {
+      cachedTimeInfo = info;
+      renderTimeRemainingCard(currentSpeed);
+    }
+  } catch (_) {}
+}
+
+function startTimePolling() {
+  stopTimePolling();
+  timePollInterval = setInterval(pollVideoTimeInfo, 500);
+}
+
+function stopTimePolling() {
+  if (timePollInterval) {
+    clearInterval(timePollInterval);
+    timePollInterval = null;
+  }
+}
+
+window.addEventListener('pagehide', stopTimePolling);
+window.addEventListener('unload', stopTimePolling);
+
+function renderUiSettings() {
+  const osdOn = Boolean(uiSettings.osdEnabled);
+  optOsdEnabled.checked = osdOn;
+  optOsdShowRemaining.checked = Boolean(uiSettings.osdShowRemaining);
+  optOsdShowRemaining.disabled = !osdOn;
+  osdShowRemainingRow.classList.toggle('is-disabled', !osdOn);
+  osdPositionRow.classList.toggle('is-disabled', !osdOn);
+  optShiftWheel.checked = Boolean(uiSettings.shiftWheelSpeed);
+  optYtInPlayer.checked = Boolean(uiSettings.ytInPlayerRemaining);
+
+  posBtns.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.pos === uiSettings.osdPosition);
+    btn.disabled = !osdOn;
+  });
+}
+
+async function loadPopupUiSettings() {
+  try {
+    const data = await chrome.storage.sync.get(UI_SETTINGS_KEY);
+    if (data && data[UI_SETTINGS_KEY] && typeof data[UI_SETTINGS_KEY] === 'object') {
+      uiSettings = { ...DEFAULT_UI_SETTINGS, ...data[UI_SETTINGS_KEY] };
+    }
+  } catch (_) {}
+  renderUiSettings();
+}
+
+async function savePopupUiSettings(partial) {
+  uiSettings = { ...uiSettings, ...partial };
+  renderUiSettings();
+  try {
+    await chrome.storage.sync.set({ [UI_SETTINGS_KEY]: uiSettings });
+  } catch (_) {}
+}
+
 async function handleSaveYtChannel(channelId, channelName, speed) {
   const res = await chrome.runtime.sendMessage({
     type: 'SET_YT_CHANNEL_SPEED',
@@ -265,7 +454,8 @@ async function handleRemoveYtChannel(channelId) {
     if (currentYtChannel && currentYtChannel.id === res.id) {
       updateUI(1, false, undefined);
     } else {
-      renderYtChannelsSection();
+      renderSavedYtChannelsList();
+      renderQuickSaveBar();
     }
   }
 }
@@ -273,6 +463,7 @@ async function handleRemoveYtChannel(channelId) {
 async function applySpeed(speed) {
   if (!currentTabId) return;
   const cleanSpeed = Math.max(0.25, Math.min(16, Math.round(speed * 100) / 100));
+  renderTimeRemainingCard(cleanSpeed);
 
   try {
     const res = await chrome.runtime.sendMessage({
@@ -289,6 +480,7 @@ async function applySpeed(speed) {
 
 async function resetSpeed() {
   if (!currentTabId) return;
+  renderTimeRemainingCard(1);
   try {
     const res = await chrome.runtime.sendMessage({
       type: 'TAB_RESET_SPEED',
@@ -315,7 +507,8 @@ async function handleSaveSiteDefault(host, speed, applyToTab) {
         return;
       }
     }
-    renderSiteSection();
+    renderSavedSitesList();
+    renderQuickSaveBar();
   }
 }
 
@@ -331,9 +524,14 @@ async function handleRemoveSiteDefault(host) {
     if (currentHost && res.host === currentHost) {
       currentSiteDefault = null;
     }
-    renderSiteSection();
+    renderSavedSitesList();
+    renderQuickSaveBar();
   }
 }
+
+// التبديل بين الشاشة الرئيسية وشاشة الإعدادات
+openSettingsBtn.addEventListener('click', openSettingsView);
+closeSettingsBtn.addEventListener('click', closeSettingsView);
 
 // تعديل السرعة بالضغط المباشر على الرقم
 readoutWrapEl.addEventListener('click', () => {
@@ -364,12 +562,13 @@ customSpeedInput.addEventListener('keydown', (e) => {
     e.preventDefault();
     customSpeedInput.blur();
   } else if (e.code === 'Escape') {
+    e.preventDefault();
     customSpeedInput.classList.add('hidden');
     speedDisplayEl.classList.remove('hidden');
   }
 });
 
-// دعم نفس اختصارات لوحة المفاتيح عبر event.code (بزر Alt الأيمن فقط) حتى لو كانت نافذة الإضافة مفتوحة
+// دعم اختصارات Right Alt وزر Escape للرجوع من شاشة الإعدادات
 let popupRightAltPressed = false;
 
 window.addEventListener(
@@ -399,19 +598,14 @@ window.addEventListener('blur', () => {
 window.addEventListener(
   'keydown',
   (e) => {
-    const target = e.target;
-    if (target instanceof Element) {
-      const tag = target.tagName;
-      if (tag === 'TEXTAREA' || (target instanceof HTMLElement && target.isContentEditable)) {
-        return;
-      }
-      if (tag === 'INPUT') {
-        const type = (target.getAttribute('type') || 'text').toLowerCase();
-        if (type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'submit') {
-          return;
-        }
-      }
+    if (e.code === 'Escape' && isSettingsOpen() && !isTextInputFocused(e.target)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeSettingsView();
+      return;
     }
+
+    if (isTextInputFocused(e.target)) return;
 
     const isAltGraph = typeof e.getModifierState === 'function' && e.getModifierState('AltGraph');
     if (!e.altKey && !isAltGraph) {
@@ -445,6 +639,7 @@ finePlusBtn.addEventListener('click', () => applySpeed(currentSpeed + 0.1));
 speedSliderEl.addEventListener('input', (e) => {
   const val = Number(e.target.value);
   updateSliderFill(val);
+  renderTimeRemainingCard(val);
   applySpeed(val);
 });
 resetBtn.addEventListener('click', resetSpeed);
@@ -460,34 +655,47 @@ presetBtns.forEach((btn) => {
   });
 });
 
-saveSiteBtn.addEventListener('click', () => {
-  if (!currentHost) return;
-  handleSaveSiteDefault(currentHost, currentSpeed, true);
+// شريط الحفظ السريع الذكي (قناة يوتيوب أو الموقع الحالي)
+quickSaveBtn.addEventListener('click', () => {
+  if (currentYtChannel && currentYtChannel.id) {
+    handleSaveYtChannel(currentYtChannel.id, currentYtChannel.name, currentSpeed);
+  } else if (currentHost) {
+    handleSaveSiteDefault(currentHost, currentSpeed, true);
+  }
 });
 
-removeSiteBtn.addEventListener('click', () => {
-  if (!currentHost) return;
-  handleRemoveSiteDefault(currentHost);
+quickRemoveBtn.addEventListener('click', () => {
+  if (currentYtChannel && currentYtChannel.id) {
+    handleRemoveYtChannel(currentYtChannel.id);
+  } else if (currentHost) {
+    handleRemoveSiteDefault(currentHost);
+  }
 });
 
-toggleSitesBtn.addEventListener('click', () => {
-  const isHidden = sitesDrawer.classList.toggle('hidden');
-  drawerArrow.classList.toggle('open', !isHidden);
+// إعدادات Smart OSD والوقت المتبقي
+optOsdEnabled.addEventListener('change', () => {
+  savePopupUiSettings({ osdEnabled: optOsdEnabled.checked });
 });
 
-saveYtChannelBtn.addEventListener('click', () => {
-  if (!currentYtChannel || !currentYtChannel.id) return;
-  handleSaveYtChannel(currentYtChannel.id, currentYtChannel.name, currentSpeed);
+optOsdShowRemaining.addEventListener('change', () => {
+  savePopupUiSettings({ osdShowRemaining: optOsdShowRemaining.checked });
 });
 
-removeYtChannelBtn.addEventListener('click', () => {
-  if (!currentYtChannel || !currentYtChannel.id) return;
-  handleRemoveYtChannel(currentYtChannel.id);
+optShiftWheel.addEventListener('change', () => {
+  savePopupUiSettings({ shiftWheelSpeed: optShiftWheel.checked });
 });
 
-toggleYtChannelsBtn.addEventListener('click', () => {
-  const isHidden = ytChannelsDrawer.classList.toggle('hidden');
-  ytDrawerArrow.classList.toggle('open', !isHidden);
+optYtInPlayer.addEventListener('change', () => {
+  savePopupUiSettings({ ytInPlayerRemaining: optYtInPlayer.checked });
+});
+
+posBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const pos = btn.dataset.pos;
+    if (pos) {
+      savePopupUiSettings({ osdPosition: pos });
+    }
+  });
 });
 
 addSiteForm.addEventListener('submit', async (e) => {
@@ -502,6 +710,7 @@ addSiteForm.addEventListener('submit', async (e) => {
 
 (async function init() {
   updateSliderFill(1);
+  await loadPopupUiSettings();
   const tab = await getActiveTab();
   if (!tab || !tab.id) return;
   currentTabId = tab.id;
@@ -517,13 +726,17 @@ addSiteForm.addEventListener('submit', async (e) => {
       allSiteDefaults = status.siteDefaults || {};
       currentYtChannel = status.ytChannel || null;
       allYtChannels = status.ytChannels || {};
+      cachedTimeInfo = status.timeInfo || null;
       const isActive = status.activeSpeed !== null && status.activeSpeed !== undefined;
       const speed = isActive ? status.activeSpeed : status.currentRate || 1;
       updateUI(speed, isActive, status.videoCount || 0);
+      startTimePolling();
     }
   } catch (_) {
     infoDotEl.classList.remove('detected');
     infoTextEl.textContent = 'افتح صفحة فيديو لتعديل السرعة';
-    renderSiteSection();
+    renderQuickSaveBar();
+    renderSavedSitesList();
+    renderSavedYtChannelsList();
   }
 })();
