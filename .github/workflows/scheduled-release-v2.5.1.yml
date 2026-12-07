@@ -1,0 +1,71 @@
+name: Scheduled Release v2.5.1
+
+on:
+  schedule:
+    # السبت 12 ديسمبر الساعة 4:00 عصراً بتوقيت السعودية (13:00 UTC) — بعد إصدار v2.5.0 بيوم واحد
+    - cron: '0 13 12 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify branch and tag
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git ls-remote --exit-code --heads origin release-v2.5.1 >/dev/null 2>&1 && \
+             ! git ls-remote --exit-code --tags origin v2.5.1 >/dev/null 2>&1 && \
+             ! gh release view v2.5.1 >/dev/null 2>&1; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge update into main
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin release-v2.5.1
+          git merge -X theirs --no-ff origin/release-v2.5.1 -m "Release v2.5.1"
+          git tag v2.5.1
+          git push origin main --tags
+
+      - name: Package extension ZIP
+        if: steps.check.outputs.ready == 'true'
+        run: zip -r TabVideoSpeed.zip . -x ".git/*" ".git" ".github/*" ".github" "*.zip"
+
+      - name: Create GitHub Release
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat <<'EOF' > /tmp/release-notes-v2.5.1.md
+          ### ما الجديد في الإصدار v2.5.1
+          - **حقن الوقت المتبقي في جميع مشغلات الفيديو:** تعميم عرض الوقت المتبقي داخل شريط التحكم ليعمل على مشغلات مواقع الدورات والمشغلات المخصصة (مثل Bunny / Media Chrome، Vidstack، Plyr، Video.js، وShadow DOM وiframes) مع الإبقاء على المسار السريع ليوتيوب ومنع التكرار أو الوميض عند تحريك الماوس.
+          - **المؤشر العائم في الزوايا (Corner Indicator):** إضافة خيار تفعيل ومحدد للزوايا الأربع في الإعدادات مع ميزة الابتعاد التلقائي عن العناوين والأزرار (Auto-Dodge)، العودة الفورية عند التمرير، دعم وضع ملء الشاشة، وإمكانية السحب أو النقر لتبديل الزاوية.
+          - **تثبيت معادلة «وفّرت»:** حساب الوقت الموفّر دائماً من إجمالي مدة الفيديو `duration - (duration / playbackRate)` مع حماية القيم للبث المباشر.
+          - **إصلاح أزرار السرعة الجاهزة فوق 8x:** ضمان عمل زر `2x` وبقية الأزرار الجاهزة فوراً حتى عند رفع السرعة فوق `8x`، مع تحسين الأداء وتقليل استهلاك الموارد.
+
+          > حمّل ملف `TabVideoSpeed.zip` بالأسفل، فك الضغط داخل مجلد `TabVideoSpeed` واستبدل الملفات، ثم اضغط **↻** في `chrome://extensions`.
+          EOF
+          gh release create v2.5.1 TabVideoSpeed.zip \
+            --target main \
+            --title "الإصدار v2.5.1" \
+            --notes-file /tmp/release-notes-v2.5.1.md \
+            --latest
+
+      - name: Delete temporary branch
+        if: steps.check.outputs.ready == 'true'
+        run: git push origin --delete release-v2.5.1 || true
