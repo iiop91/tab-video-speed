@@ -316,8 +316,13 @@ chrome.runtime.onStartup.addListener(() => {
   injectIntoExistingTabs();
 });
 
+function createSpeedOpId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, silent = false } = {}) {
   const cleanSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
+  const opId = createSpeedOpId();
   let resolvedHost = host;
   if (!resolvedHost) {
     try {
@@ -329,11 +334,12 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
   await saveTabState(tabId, { speed: cleanSpeed, host: resolvedHost, manual });
   await updateTabBadge(tabId, cleanSpeed, true);
 
-  // إرسال فوري لجميع الإطارات النشطة في التبويب (يشمل iframes و about:blank)
+  // إرسال فوري لجميع الإطارات النشطة في التبويب (يشمل iframes و about:blank) مع معرّف عملية لمنع تكرار المؤشر
   await chrome.tabs.sendMessage(tabId, {
     type: 'APPLY_TAB_SPEED',
     speed: cleanSpeed,
-    silent
+    silent,
+    opId
   }).catch(() => {});
 
   await ensureScriptsInTab(tabId);
@@ -352,13 +358,13 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
 
   const isoResults = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
-    func: (spd, isSilent) => {
+    func: (spd, isSilent, id) => {
       if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.setSpeed(spd, isSilent);
+        return window.__tabVideoSpeedController.setSpeed(spd, isSilent, { opId: id });
       }
       return null;
     },
-    args: [cleanSpeed, silent]
+    args: [cleanSpeed, silent, opId]
   }).catch(() => []);
 
   const countMain = Array.isArray(mainResults)
@@ -372,6 +378,7 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
 }
 
 async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent = false } = {}) {
+  const opId = createSpeedOpId();
   let resolvedHost = host;
   if (!resolvedHost) {
     try {
@@ -386,7 +393,8 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent =
 
   await chrome.tabs.sendMessage(tabId, {
     type: 'APPLY_TAB_RESET',
-    silent
+    silent,
+    opId
   }).catch(() => {});
 
   await chrome.scripting.executeScript({
@@ -402,13 +410,13 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent =
 
   const isoResults = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
-    func: (isSilent) => {
+    func: (isSilent, id) => {
       if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.resetSpeed(isSilent);
+        return window.__tabVideoSpeedController.resetSpeed(isSilent, { opId: id });
       }
       return null;
     },
-    args: [silent]
+    args: [silent, opId]
   }).catch(() => []);
 
   const totalVideos = Array.isArray(isoResults)

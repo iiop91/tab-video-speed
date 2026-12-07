@@ -50,7 +50,10 @@ const osdShowRemainingRow = document.getElementById('osdShowRemainingRow');
 const osdPositionRow = document.getElementById('osdPositionRow');
 const optShiftWheel = document.getElementById('optShiftWheel');
 const optYtInPlayer = document.getElementById('optYtInPlayer');
-const posBtns = document.querySelectorAll('.pos-btn');
+const optCornerIndicator = document.getElementById('optCornerIndicator');
+const cornerPositionRow = document.getElementById('cornerPositionRow');
+const posBtns = document.querySelectorAll('#osdPositionGroup .pos-btn');
+const cornerPosBtns = document.querySelectorAll('#cornerPositionGroup .pos-btn');
 
 const UI_SETTINGS_KEY = 'tvsUiSettings';
 const DEFAULT_UI_SETTINGS = {
@@ -58,11 +61,15 @@ const DEFAULT_UI_SETTINGS = {
   osdShowRemaining: true,
   osdPosition: 'top-right',
   shiftWheelSpeed: true,
-  ytInPlayerRemaining: true
+  ytInPlayerRemaining: true,
+  cornerIndicatorEnabled: false,
+  cornerIndicatorPosition: 'top-right'
 };
 
 let currentTabId = null;
 let currentSpeed = 1;
+let speedRequestSeq = 0;
+let suppressCustomBlurCommit = false;
 let currentHost = null;
 let currentSiteDefault = null;
 let allSiteDefaults = {};
@@ -347,6 +354,12 @@ function formatEtaTime(timestampMs) {
   }
 }
 
+function computeTotalTimeSaved(duration, rate) {
+  if (!Number.isFinite(duration) || duration <= 0) return 0;
+  if (!Number.isFinite(rate) || rate <= 1.001) return 0;
+  return Math.max(0, duration - duration / rate);
+}
+
 function renderTimeRemainingCard(overrideSpeed) {
   if (!cachedTimeInfo || !cachedTimeInfo.hasVideo) {
     timeRemainingCard.classList.add('hidden');
@@ -365,10 +378,13 @@ function renderTimeRemainingCard(overrideSpeed) {
   adjustedRemainingVal.classList.remove('live-pill');
   timeCardSubRow.classList.remove('hidden');
 
-  const rate = Math.max(0.25, Math.min(16, Number(overrideSpeed) || currentSpeed || cachedTimeInfo.playbackRate || 1));
-  const rawRemaining = Math.max(0, cachedTimeInfo.duration - (cachedTimeInfo.currentTime || 0));
+  const duration = cachedTimeInfo.duration;
+  const rawRate = Number(overrideSpeed) || currentSpeed || cachedTimeInfo.playbackRate || 1;
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? Math.max(0.25, Math.min(16, rawRate)) : 1;
+  const safeCurrent = Number.isFinite(cachedTimeInfo.currentTime) ? Math.max(0, cachedTimeInfo.currentTime) : 0;
+  const rawRemaining = Math.max(0, duration - safeCurrent);
   const adjustedRemaining = rawRemaining / rate;
-  const timeSaved = rate > 1.001 ? Math.max(0, rawRemaining - adjustedRemaining) : 0;
+  const timeSaved = computeTotalTimeSaved(duration, rate);
   const etaMs = Date.now() + adjustedRemaining * 1000;
 
   adjustedRemainingVal.textContent = formatDurationClock(adjustedRemaining);
@@ -423,9 +439,19 @@ function renderUiSettings() {
   optShiftWheel.checked = Boolean(uiSettings.shiftWheelSpeed);
   optYtInPlayer.checked = Boolean(uiSettings.ytInPlayerRemaining);
 
+  const cornerOn = Boolean(uiSettings.cornerIndicatorEnabled);
+  optCornerIndicator.checked = cornerOn;
+  cornerPositionRow.classList.toggle('is-disabled', !cornerOn);
+
   posBtns.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.pos === uiSettings.osdPosition);
     btn.disabled = !osdOn;
+  });
+
+  const activeCorner = uiSettings.cornerIndicatorPosition || 'top-right';
+  cornerPosBtns.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.corner === activeCorner);
+    btn.disabled = !cornerOn;
   });
 }
 
@@ -445,6 +471,16 @@ async function savePopupUiSettings(partial) {
   try {
     await chrome.storage.sync.set({ [UI_SETTINGS_KEY]: uiSettings });
   } catch (_) {}
+}
+
+if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'sync' || !changes || !changes[UI_SETTINGS_KEY]) return;
+    const nextVal = changes[UI_SETTINGS_KEY].newValue;
+    if (!nextVal || typeof nextVal !== 'object') return;
+    uiSettings = { ...DEFAULT_UI_SETTINGS, ...nextVal };
+    renderUiSettings();
+  });
 }
 
 async function handleSaveYtChannel(channelId, channelName, speed) {
@@ -480,10 +516,24 @@ async function handleRemoveYtChannel(channelId) {
   }
 }
 
+function cancelCustomSpeedEdit() {
+  suppressCustomBlurCommit = false;
+  if (!customSpeedInput.classList.contains('hidden')) {
+    customSpeedInput.classList.add('hidden');
+    speedDisplayEl.classList.remove('hidden');
+  }
+}
+
 async function applySpeed(speed) {
   if (!currentTabId) return;
-  const cleanSpeed = Math.max(0.25, Math.min(16, Math.round(speed * 100) / 100));
-  renderTimeRemainingCard(cleanSpeed);
+  cancelCustomSpeedEdit();
+  const parsed = Number(speed);
+  const safeSpeed = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  const cleanSpeed = Math.max(0.25, Math.min(16, Math.round(safeSpeed * 100) / 100));
+  const reqId = ++speedRequestSeq;
+
+  // تحديث فوري متفائل للسرعة والواجهة (بما في ذلك أزرار السرعة الجاهزة عند النزول من سرعات أعلى من 8x)
+  updateUI(cleanSpeed, Math.abs(cleanSpeed - 1) > 0.001, undefined);
 
   try {
     const res = await chrome.runtime.sendMessage({
@@ -491,8 +541,10 @@ async function applySpeed(speed) {
       tabId: currentTabId,
       speed: cleanSpeed
     });
-    updateUI(cleanSpeed, true, (res && res.videoCount) || 0);
+    if (reqId !== speedRequestSeq) return;
+    updateUI(cleanSpeed, Math.abs(cleanSpeed - 1) > 0.001, (res && res.videoCount) || 0);
   } catch (_) {
+    if (reqId !== speedRequestSeq) return;
     infoDotEl.classList.remove('detected');
     infoTextEl.textContent = 'هذه الصفحة لا تدعم الإضافات';
   }
@@ -500,12 +552,15 @@ async function applySpeed(speed) {
 
 async function resetSpeed() {
   if (!currentTabId) return;
-  renderTimeRemainingCard(1);
+  cancelCustomSpeedEdit();
+  const reqId = ++speedRequestSeq;
+  updateUI(1, false, undefined);
   try {
     const res = await chrome.runtime.sendMessage({
       type: 'TAB_RESET_SPEED',
       tabId: currentTabId
     });
+    if (reqId !== speedRequestSeq) return;
     updateUI(1, false, (res && res.videoCount) || 0);
   } catch (_) {}
 }
@@ -579,10 +634,14 @@ readoutWrapEl.addEventListener('click', () => {
 });
 
 function commitCustomSpeed() {
+  if (suppressCustomBlurCommit) {
+    suppressCustomBlurCommit = false;
+    return;
+  }
   const val = parseFloat(customSpeedInput.value);
   customSpeedInput.classList.add('hidden');
   speedDisplayEl.classList.remove('hidden');
-  if (!Number.isNaN(val) && val >= 0.25 && val <= 16) {
+  if (Number.isFinite(val) && val >= 0.25 && val <= 16) {
     if (Math.abs(val - 1) < 0.001) {
       resetSpeed();
     } else {
@@ -598,8 +657,7 @@ customSpeedInput.addEventListener('keydown', (e) => {
     customSpeedInput.blur();
   } else if (e.code === 'Escape') {
     e.preventDefault();
-    customSpeedInput.classList.add('hidden');
-    speedDisplayEl.classList.remove('hidden');
+    cancelCustomSpeedEdit();
   }
 });
 
@@ -667,14 +725,23 @@ window.addEventListener(
   { capture: true }
 );
 
+// منع blur الخاص بحقل السرعة المخصصة من إلغاء أو إزاحة نقرات أزرار السرعة الجاهزة وأزرار +/-
+const speedActionButtons = [minusBtn, plusBtn, fineMinusBtn, finePlusBtn, resetBtn, ...presetBtns];
+speedActionButtons.forEach((btn) => {
+  btn.addEventListener('pointerdown', (e) => {
+    if (!customSpeedInput.classList.contains('hidden')) {
+      suppressCustomBlurCommit = true;
+      e.preventDefault();
+    }
+  });
+});
+
 minusBtn.addEventListener('click', () => applySpeed(currentSpeed - 0.25));
 plusBtn.addEventListener('click', () => applySpeed(currentSpeed + 0.25));
 fineMinusBtn.addEventListener('click', () => applySpeed(currentSpeed - 0.1));
 finePlusBtn.addEventListener('click', () => applySpeed(currentSpeed + 0.1));
 speedSliderEl.addEventListener('input', (e) => {
   const val = Number(e.target.value);
-  updateSliderFill(val);
-  renderTimeRemainingCard(val);
   applySpeed(val);
 });
 resetBtn.addEventListener('click', resetSpeed);
@@ -682,7 +749,7 @@ resetBtn.addEventListener('click', resetSpeed);
 presetBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
     const s = Number(btn.dataset.speed);
-    if (s === 1) {
+    if (Math.abs(s - 1) < 0.001) {
       resetSpeed();
     } else {
       applySpeed(s);
@@ -724,11 +791,24 @@ optYtInPlayer.addEventListener('change', () => {
   savePopupUiSettings({ ytInPlayerRemaining: optYtInPlayer.checked });
 });
 
+optCornerIndicator.addEventListener('change', () => {
+  savePopupUiSettings({ cornerIndicatorEnabled: optCornerIndicator.checked });
+});
+
 posBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
     const pos = btn.dataset.pos;
     if (pos) {
       savePopupUiSettings({ osdPosition: pos });
+    }
+  });
+});
+
+cornerPosBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const corner = btn.dataset.corner;
+    if (corner) {
+      savePopupUiSettings({ cornerIndicatorPosition: corner });
     }
   });
 });
@@ -750,6 +830,7 @@ addSiteForm.addEventListener('submit', async (e) => {
   if (!tab || !tab.id) return;
   currentTabId = tab.id;
 
+  const initSeq = speedRequestSeq;
   try {
     const status = await chrome.runtime.sendMessage({
       type: 'TAB_GET_STATUS',
@@ -763,9 +844,16 @@ addSiteForm.addEventListener('submit', async (e) => {
       allYtChannels = status.ytChannels || {};
       cachedTimeInfo = status.timeInfo || null;
       renderUpdateBanner(status.hasUpdate, status.latestVersion, status.downloadUrl);
-      const isActive = status.activeSpeed !== null && status.activeSpeed !== undefined;
-      const speed = isActive ? status.activeSpeed : status.currentRate || 1;
-      updateUI(speed, isActive, status.videoCount || 0);
+      if (speedRequestSeq === initSeq) {
+        const isActive = status.activeSpeed !== null && status.activeSpeed !== undefined;
+        const speed = isActive ? status.activeSpeed : status.currentRate || 1;
+        updateUI(speed, isActive, status.videoCount || 0);
+      } else {
+        renderQuickSaveBar();
+        renderSavedSitesList();
+        renderSavedYtChannelsList();
+        renderTimeRemainingCard(currentSpeed);
+      }
       startTimePolling();
     }
   } catch (_) {

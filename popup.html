@@ -171,10 +171,30 @@
             <input type="checkbox" id="optShiftWheel" class="toggle-input" checked />
           </label>
 
+          <div class="setting-divider"></div>
+
           <label class="setting-row">
-            <span class="setting-label">الوقت المتبقي داخل مشغّل يوتيوب</span>
+            <span class="setting-label">الوقت المتبقي داخل شريط المشغّل</span>
             <input type="checkbox" id="optYtInPlayer" class="toggle-input" checked />
           </label>
+
+          <label class="setting-row">
+            <span class="setting-label">المؤشر العائم في الزاوية (فوق أي فيديو)</span>
+            <input type="checkbox" id="optCornerIndicator" class="toggle-input" />
+          </label>
+
+          <div id="cornerPositionRow" class="setting-row setting-col is-disabled">
+            <div class="setting-label-row">
+              <span class="setting-label">زاوية المؤشر العائم</span>
+              <span class="setting-hint">يبتعد تلقائياً • قابل للسحب</span>
+            </div>
+            <div class="pos-grid" id="cornerPositionGroup">
+              <button type="button" class="pos-btn active" data-corner="top-right">أعلى اليمين</button>
+              <button type="button" class="pos-btn" data-corner="top-left">أعلى اليسار</button>
+              <button type="button" class="pos-btn" data-corner="bottom-right">أسفل اليمين</button>
+              <button type="button" class="pos-btn" data-corner="bottom-left">أسفل اليسار</button>
+            </div>
+          </div>
         </section>
 
         <section class="panel settings-card yt-panel">

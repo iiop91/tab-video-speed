@@ -698,6 +698,25 @@ kbd {
   cursor: not-allowed;
 }
 
+.setting-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.setting-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.setting-hint {
+  font-size: 9.5px;
+  color: var(--text-dim);
+  user-select: none;
+}
+
 .setting-label {
   font-size: 11px;
   color: var(--text-muted);
