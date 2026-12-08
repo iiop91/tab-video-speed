@@ -1,0 +1,71 @@
+name: Scheduled Release v3.0.0
+
+on:
+  schedule:
+    # الجمعة 11 ديسمبر الساعة 8:00 مساءً بتوقيت السعودية (17:00 UTC)
+    - cron: '0 17 11 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify branch and tag
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git ls-remote --exit-code --heads origin release-v3.0.0 >/dev/null 2>&1 && \
+             ! git ls-remote --exit-code --tags origin v3.0.0 >/dev/null 2>&1 && \
+             ! gh release view v3.0.0 >/dev/null 2>&1; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge update into main
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin release-v3.0.0
+          git merge -X theirs --no-ff origin/release-v3.0.0 -m "Release v3.0.0"
+          git tag v3.0.0
+          git push origin main --tags
+
+      - name: Package extension ZIP
+        if: steps.check.outputs.ready == 'true'
+        run: zip -r TabVideoSpeed.zip . -x ".git/*" ".git" ".github/*" ".github" "*.zip"
+
+      - name: Create GitHub Release
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat <<'EOF' > /tmp/release-notes-v3.0.0.md
+          ### ما الجديد في الإصدار v3.0.0
+          - **التسريع بالضغط المطوّل (Hold-to-Boost):** تسريع مؤقت أثناء الضغط المطوّل بالماوس فوق الفيديو أو بمفتاح قابل للتخصيص، مع استعادة السرعة السابقة تلقائياً ومنع التعارض مع يوتيوب.
+          - **المواقع المحظورة (Site Rules):** تعطيل الإضافة بالكامل أو تعطيل الاختصارات والتحكم السريع لكل موقع على حدة (مع دعم cross-origin iframes).
+          - **النسخ الاحتياطي للإعدادات (JSON):** تصدير واستيراد جميع الإعدادات والقواعد بملف `tabvideospeed-settings.json` مع التحقق الكامل من الصيغة.
+          - **غرفة التحكم بالواجهة (`options.html`):** إعادة ترتيب الأقسام والأزرار، تغيير التسميات، وإظهار/إخفاء العناصر مع بطاقات إعدادات قابلة للطي ومؤشر سرعة متناسق.
+
+          > حمّل ملف `TabVideoSpeed.zip` بالأسفل، فك الضغط داخل مجلد `TabVideoSpeed` واستبدل الملفات، ثم اضغط **↻** في `chrome://extensions`.
+          EOF
+          gh release create v3.0.0 TabVideoSpeed.zip \
+            --target main \
+            --title "الإصدار v3.0.0" \
+            --notes-file /tmp/release-notes-v3.0.0.md \
+            --latest
+
+      - name: Delete temporary branch
+        if: steps.check.outputs.ready == 'true'
+        run: git push origin --delete release-v3.0.0 || true
