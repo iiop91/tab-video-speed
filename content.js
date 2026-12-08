@@ -1,5 +1,5 @@
 (() => {
-  const CONTROLLER_VERSION = '2.3.1';
+  const CONTROLLER_VERSION = '2.4.0';
   if (
     window.__tabVideoSpeedController &&
     window.__tabVideoSpeedControllerVersion === CONTROLLER_VERSION &&
@@ -325,8 +325,170 @@
     return {
       activeSpeed,
       currentRate: activeSpeed !== null ? activeSpeed : getCurrentRate(),
-      videoCount: videoCount || mediaList.length
+      videoCount: videoCount || mediaList.length,
+      ytChannel: extractYouTubeChannel()
     };
+  }
+
+  // ===================== دعم حفظ سرعة مخصصة لقنوات يوتيوب =====================
+  const YT_CHANNELS_KEY = 'ytChannelSpeeds';
+  let ytLastAppliedKey = null;
+  let ytCheckTimer = null;
+
+  function isYouTubeTopFrame() {
+    return window === window.top && /(^|\.)youtube\.com$/i.test(location.hostname);
+  }
+
+  function getYouTubeVideoId() {
+    if (!isYouTubeTopFrame()) return null;
+    try {
+      const url = new URL(location.href);
+      if (url.pathname === '/watch') {
+        return url.searchParams.get('v') || null;
+      }
+      const shortsMatch = url.pathname.match(/^\/shorts\/([^/?#]+)/i);
+      if (shortsMatch) return shortsMatch[1];
+      const liveMatch = url.pathname.match(/^\/live\/([^/?#]+)/i);
+      if (liveMatch) return liveMatch[1];
+    } catch (_) {}
+    return null;
+  }
+
+  function normalizeYtChannelHref(href) {
+    if (!href) return null;
+    try {
+      const u = new URL(href, location.origin);
+      const match = u.pathname.match(/^\/(@[^/?#]+|channel\/[^/?#]+|c\/[^/?#]+|user\/[^/?#]+)/i);
+      if (!match) return null;
+      return match[1].toLowerCase();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function extractYouTubeChannel() {
+    const videoId = getYouTubeVideoId();
+    if (!videoId) return null;
+
+    const isShorts = /^\/shorts\//i.test(location.pathname);
+    const selectors = isShorts
+      ? [
+          'ytd-reel-video-renderer[is-active] ytd-channel-name a[href]',
+          'ytd-reel-video-renderer[is-active] a[href^="/@"]',
+          'ytd-reel-video-renderer[is-active] a[href^="/channel/"]'
+        ]
+      : [
+          'ytd-watch-metadata ytd-video-owner-renderer ytd-channel-name a[href]',
+          '#above-the-fold ytd-video-owner-renderer ytd-channel-name a[href]',
+          'ytd-video-owner-renderer ytd-channel-name a[href]',
+          '#owner ytd-channel-name a[href]',
+          'ytd-channel-name a[href]'
+        ];
+
+    for (const sel of selectors) {
+      let anchors = [];
+      try {
+        anchors = Array.from(document.querySelectorAll(sel));
+      } catch (_) {}
+      for (const a of anchors) {
+        // تجاهل الروابط الموجودة في الفيديوهات المقترحة الجانبية
+        if (sel === 'ytd-channel-name a[href]' && a.closest('#secondary, #related, ytd-compact-video-renderer')) {
+          continue;
+        }
+        const id = normalizeYtChannelHref(a.getAttribute('href') || a.href);
+        if (!id) continue;
+        const name = (a.textContent || '').trim() || id;
+        return { id, name, videoId };
+      }
+    }
+    return null;
+  }
+
+  function applyYouTubeChannelSpeedIfNeeded(force = false) {
+    if (!isYouTubeTopFrame()) return;
+    const videoId = getYouTubeVideoId();
+    if (!videoId) {
+      ytLastAppliedKey = null;
+      return;
+    }
+
+    const channel = extractYouTubeChannel();
+    if (!channel) return;
+
+    const key = `${videoId}|${channel.id}`;
+    if (!force && key === ytLastAppliedKey) return;
+    ytLastAppliedKey = key;
+
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync) return;
+
+    chrome.storage.sync.get(YT_CHANNELS_KEY, (data) => {
+      if (chrome.runtime && chrome.runtime.lastError) return;
+      const channels = (data && data[YT_CHANNELS_KEY]) || {};
+      const entry = channels[channel.id];
+      const savedSpeed =
+        entry && typeof entry === 'object'
+          ? entry.speed
+          : typeof entry === 'number'
+            ? entry
+            : null;
+
+      if (typeof savedSpeed === 'number' && !Number.isNaN(savedSpeed)) {
+        setSpeed(savedSpeed, true);
+        flashIndicator(`قناة ${channel.name}: ${savedSpeed}x`);
+        sendRuntimeMessageSafe({
+          type: 'YT_AUTO_APPLY_SPEED',
+          speed: savedSpeed,
+          silent: true
+        });
+      } else {
+        // إذا لم تكن القناة محفوظة، نعيد السرعة للوضع الطبيعي 1.0
+        resetSpeed(true);
+        sendRuntimeMessageSafe({
+          type: 'YT_AUTO_APPLY_SPEED',
+          speed: null,
+          silent: true
+        });
+      }
+    });
+  }
+
+  function scheduleYouTubeChannelCheck(delay = 250) {
+    if (!isYouTubeTopFrame()) return;
+    clearTimeout(ytCheckTimer);
+    ytCheckTimer = setTimeout(() => {
+      applyYouTubeChannelSpeedIfNeeded(false);
+    }, delay);
+  }
+
+  const onYtNavigateFinish = () => {
+    ytLastAppliedKey = null;
+    scheduleYouTubeChannelCheck(120);
+    // محاولة إضافية في حال تأخر تحميل عنصر اسم القناة في SPA
+    setTimeout(() => applyYouTubeChannelSpeedIfNeeded(false), 650);
+  };
+
+  let ytChannelObserver = null;
+  if (isYouTubeTopFrame()) {
+    window.addEventListener('yt-navigate-finish', onYtNavigateFinish);
+    window.addEventListener('yt-page-data-updated', onYtNavigateFinish);
+    window.addEventListener('popstate', onYtNavigateFinish);
+
+    // مراقب احتياطي لالتقاط ظهور أو تغير عنصر القناة عند التنقل بين الفيديوهات
+    ytChannelObserver = new MutationObserver(() => {
+      if (getYouTubeVideoId()) {
+        scheduleYouTubeChannelCheck(200);
+      }
+    });
+    try {
+      ytChannelObserver.observe(document, { childList: true, subtree: true });
+    } catch (_) {}
+
+    // التحقق عند التحميل الأولي للصفحة
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => scheduleYouTubeChannelCheck(200), { once: true });
+    } else {
+      scheduleYouTubeChannelCheck(200);
+    }
   }
 
   /**
@@ -503,6 +665,11 @@
   window.__tabVideoSpeedCleanup = () => {
     stopEnforceLoop();
     mutationObserver.disconnect();
+    if (ytChannelObserver) ytChannelObserver.disconnect();
+    clearTimeout(ytCheckTimer);
+    window.removeEventListener('yt-navigate-finish', onYtNavigateFinish);
+    window.removeEventListener('yt-page-data-updated', onYtNavigateFinish);
+    window.removeEventListener('popstate', onYtNavigateFinish);
     window.removeEventListener('keydown', onModifierKeyDown, { capture: true });
     window.removeEventListener('keyup', onModifierKeyUp, { capture: true });
     window.removeEventListener('blur', resetModifierState);

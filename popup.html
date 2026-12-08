@@ -76,6 +76,28 @@
       </div>
     </section>
 
+    <section id="ytChannelPanel" class="panel site-panel yt-panel hidden">
+      <div class="site-current hidden" id="ytCurrentRow">
+        <div class="site-meta">
+          <span class="site-label yt-label">قناة يوتيوب الحالية</span>
+          <span id="ytChannelNameText" class="site-host yt-channel-name">—</span>
+        </div>
+        <div class="site-actions">
+          <button id="saveYtChannelBtn" class="action-btn yt-save-btn">حفظ للقناة</button>
+          <button id="removeYtChannelBtn" class="action-btn danger hidden">حذف</button>
+        </div>
+      </div>
+
+      <button id="toggleYtChannelsBtn" class="drawer-toggle" type="button">
+        <span id="savedYtChannelsLabel">قنوات يوتيوب المحفوظة (0)</span>
+        <span id="ytDrawerArrow" class="arrow">▾</span>
+      </button>
+
+      <div id="ytChannelsDrawer" class="sites-drawer hidden">
+        <div id="ytChannelsList" class="sites-list"></div>
+      </div>
+    </section>
+
     <section class="panel site-panel">
       <div class="site-current" id="siteCurrentRow">
         <div class="site-meta">
