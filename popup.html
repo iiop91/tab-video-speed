@@ -13,6 +13,25 @@
         <div class="header-actions">
           <span id="statusPill" class="pill off">1.0x</span>
           <button
+            id="openControlRoomBtn"
+            class="gear-btn"
+            type="button"
+            title="غرفة التحكم بالواجهة"
+            aria-label="غرفة التحكم بالواجهة"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="21" x2="4" y2="14"></line>
+              <line x1="4" y1="10" x2="4" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="12"></line>
+              <line x1="12" y1="8" x2="12" y2="3"></line>
+              <line x1="20" y1="21" x2="20" y2="16"></line>
+              <line x1="20" y1="12" x2="20" y2="3"></line>
+              <line x1="1" y1="14" x2="7" y2="14"></line>
+              <line x1="9" y1="8" x2="15" y2="8"></line>
+              <line x1="17" y1="16" x2="23" y2="16"></line>
+            </svg>
+          </button>
+          <button
             id="openSettingsBtn"
             class="gear-btn"
             type="button"
@@ -38,8 +57,8 @@
         </div>
       </div>
 
-      <section class="panel">
-        <div class="speed-row">
+      <section id="mainSpeedPanel" class="panel">
+        <div class="speed-row" data-ui-id="main.speedReadout">
           <button id="minusBtn" class="icon-btn" type="button" title="تبطيء 0.25x-" aria-label="تبطيء">−</button>
 
           <div class="readout-wrap" id="readoutWrap" title="اضغط لكتابة سرعة مخصصة">
@@ -60,14 +79,14 @@
           <button id="plusBtn" class="icon-btn" type="button" title="تسريع 0.25x+" aria-label="تسريع">+</button>
         </div>
 
-        <div class="slider-wrap">
+        <div class="slider-wrap" data-ui-id="main.slider">
           <input
             id="speedSlider"
             type="range"
-            min="0.25"
-            max="8"
-            step="0.25"
-            value="1"
+            min="0"
+            max="100"
+            step="0.5"
+            value="20"
             aria-label="شريط السرعة"
           />
           <div class="slider-ticks">
@@ -80,23 +99,23 @@
           </div>
         </div>
 
-        <div class="presets">
-          <button class="preset-btn" type="button" data-speed="1">1x</button>
-          <button class="preset-btn" type="button" data-speed="1.25">1.25x</button>
-          <button class="preset-btn" type="button" data-speed="1.5">1.5x</button>
-          <button class="preset-btn" type="button" data-speed="2">2x</button>
-          <button class="preset-btn" type="button" data-speed="3">3x</button>
+        <div id="presetsGroup" class="presets" data-ui-id="main.presets">
+          <button class="preset-btn" type="button" data-speed="1" data-ui-id="btn.preset.1" data-ui-label="btn.preset.1">1x</button>
+          <button class="preset-btn" type="button" data-speed="1.25" data-ui-id="btn.preset.1.25" data-ui-label="btn.preset.1.25">1.25x</button>
+          <button class="preset-btn" type="button" data-speed="1.5" data-ui-id="btn.preset.1.5" data-ui-label="btn.preset.1.5">1.5x</button>
+          <button class="preset-btn" type="button" data-speed="2" data-ui-id="btn.preset.2" data-ui-label="btn.preset.2">2x</button>
+          <button class="preset-btn" type="button" data-speed="3" data-ui-id="btn.preset.3" data-ui-label="btn.preset.3">3x</button>
         </div>
 
-        <div class="bottom-controls">
-          <button id="fineMinusBtn" class="subtle-btn" type="button">-0.1x</button>
-          <button id="resetBtn" class="subtle-btn reset-btn" type="button">إرجاع 1x</button>
-          <button id="finePlusBtn" class="subtle-btn" type="button">+0.1x</button>
+        <div id="fineControlsGroup" class="bottom-controls" data-ui-id="main.fineControls">
+          <button id="fineMinusBtn" class="subtle-btn" type="button" data-ui-id="btn.fineMinus" data-ui-label="btn.fineMinus">-0.1x</button>
+          <button id="resetBtn" class="subtle-btn reset-btn" type="button" data-ui-id="btn.reset" data-ui-label="btn.reset">إرجاع 1x</button>
+          <button id="finePlusBtn" class="subtle-btn" type="button" data-ui-id="btn.finePlus" data-ui-label="btn.finePlus">+0.1x</button>
         </div>
 
-        <div id="timeRemainingCard" class="time-card hidden">
+        <div id="timeRemainingCard" class="time-card hidden" data-ui-id="main.timeCard">
           <div class="time-card-top">
-            <span class="time-card-label">الوقت المتبقي الفعلي</span>
+            <span class="time-card-label" data-ui-label="main.timeCard">الوقت المتبقي الفعلي</span>
             <span id="adjustedRemainingVal" class="time-card-primary">—</span>
           </div>
           <div id="timeCardSubRow" class="time-card-sub">
@@ -106,7 +125,7 @@
         </div>
       </section>
 
-      <section id="quickSaveBar" class="panel quick-save-bar hidden">
+      <section id="quickSaveBar" class="panel quick-save-bar hidden" data-ui-id="main.quickSave">
         <div class="quick-save-meta">
           <span id="quickSaveBadge" class="quick-save-badge">الموقع</span>
           <span id="quickSaveTarget" class="quick-save-target">—</span>
@@ -122,7 +141,7 @@
           <span id="infoDot" class="dot"></span>
           <span id="infoText">جاري الفحص...</span>
         </div>
-        <div class="shortcuts">
+        <div class="shortcuts" data-ui-id="main.shortcutsHint">
           <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>]</kbd></span> تسريع</span>
           <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>[</kbd></span> تبطيء</span>
           <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>\</kbd></span> 1x</span>
@@ -140,75 +159,282 @@
           <span>رجوع</span>
         </button>
         <h2 class="settings-heading">الإعدادات</h2>
+        <button
+          id="openControlRoomSettingsBtn"
+          class="gear-btn settings-control-btn"
+          type="button"
+          title="غرفة التحكم بالواجهة"
+          aria-label="غرفة التحكم بالواجهة"
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14"></line>
+            <line x1="4" y1="10" x2="4" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12" y2="3"></line>
+            <line x1="20" y1="21" x2="20" y2="16"></line>
+            <line x1="20" y1="12" x2="20" y2="3"></line>
+            <line x1="1" y1="14" x2="7" y2="14"></line>
+            <line x1="9" y1="8" x2="15" y2="8"></line>
+            <line x1="17" y1="16" x2="23" y2="16"></line>
+          </svg>
+        </button>
       </header>
 
-      <div class="settings-scroll">
-        <section class="panel settings-card">
-          <h3 class="card-title">المؤشر العائم والوقت المتبقي</h3>
+      <div id="settingsScroll" class="settings-scroll">
+        <!-- 1. Smart OSD & Time -->
+        <section class="panel settings-card accordion-card" data-ui-id="settings.osd">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span class="card-title" data-ui-label="settings.osd">المؤشر العائم الذكي والوقت المتبقي</span>
+            </button>
+            <input type="checkbox" id="optOsdEnabled" class="toggle-input accordion-toggle" checked aria-label="تفعيل المؤشر العائم الذكي" />
+          </div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <label id="osdShowRemainingRow" class="setting-row">
+                <span class="setting-label">إظهار الوقت المتبقي داخل المؤشر</span>
+                <input type="checkbox" id="optOsdShowRemaining" class="toggle-input" checked />
+              </label>
 
-          <label class="setting-row">
-            <span class="setting-label">المؤشر العائم الذكي (Smart OSD)</span>
-            <input type="checkbox" id="optOsdEnabled" class="toggle-input" checked />
-          </label>
+              <div id="osdPositionRow" class="setting-row setting-col">
+                <span class="setting-label">موضع المؤشر على الفيديو</span>
+                <div class="pos-grid" id="osdPositionGroup">
+                  <button type="button" class="pos-btn active" data-pos="top-right">أعلى اليمين</button>
+                  <button type="button" class="pos-btn" data-pos="top-left">أعلى اليسار</button>
+                  <button type="button" class="pos-btn" data-pos="center">الوسط</button>
+                  <button type="button" class="pos-btn" data-pos="bottom-center">أسفل الوسط</button>
+                </div>
+              </div>
 
-          <label id="osdShowRemainingRow" class="setting-row">
-            <span class="setting-label">إظهار الوقت المتبقي داخل المؤشر</span>
-            <input type="checkbox" id="optOsdShowRemaining" class="toggle-input" checked />
-          </label>
+              <label class="setting-row">
+                <span class="setting-label">التسريع بـ <span dir="ltr">Shift + عجلة الماوس</span></span>
+                <input type="checkbox" id="optShiftWheel" class="toggle-input" checked />
+              </label>
 
-          <div id="osdPositionRow" class="setting-row setting-col">
-            <span class="setting-label">موضع المؤشر على الفيديو</span>
-            <div class="pos-grid" id="osdPositionGroup">
-              <button type="button" class="pos-btn active" data-pos="top-right">أعلى اليمين</button>
-              <button type="button" class="pos-btn" data-pos="top-left">أعلى اليسار</button>
-              <button type="button" class="pos-btn" data-pos="center">الوسط</button>
-              <button type="button" class="pos-btn" data-pos="bottom-center">أسفل الوسط</button>
+              <label class="setting-row">
+                <span class="setting-label">الوقت المتبقي داخل شريط المشغّل</span>
+                <input type="checkbox" id="optYtInPlayer" class="toggle-input" checked />
+              </label>
             </div>
           </div>
-
-          <label class="setting-row">
-            <span class="setting-label">التسريع بـ <span dir="ltr">Shift + عجلة الماوس</span></span>
-            <input type="checkbox" id="optShiftWheel" class="toggle-input" checked />
-          </label>
-
-          <label class="setting-row">
-            <span class="setting-label">الوقت المتبقي داخل مشغّل يوتيوب</span>
-            <input type="checkbox" id="optYtInPlayer" class="toggle-input" checked />
-          </label>
         </section>
 
-        <section class="panel settings-card yt-panel">
-          <div class="card-header">
-            <h3 id="savedYtChannelsLabel" class="card-title yt-label">قنوات يوتيوب المحفوظة (0)</h3>
+        <!-- 2. CornerIndicator -->
+        <section class="panel settings-card accordion-card" data-ui-id="settings.corner">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span class="card-title" data-ui-label="settings.corner">المؤشر العائم في الزاوية</span>
+            </button>
+            <input type="checkbox" id="optCornerIndicator" class="toggle-input accordion-toggle" aria-label="تفعيل المؤشر العائم في الزاوية" />
           </div>
-          <div id="ytChannelsList" class="sites-list"></div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <div id="cornerPositionRow" class="setting-row setting-col is-disabled">
+                <div class="setting-label-row">
+                  <span class="setting-label">زاوية المؤشر العائم</span>
+                  <span class="setting-hint">يبتعد تلقائياً • قابل للسحب</span>
+                </div>
+                <div class="pos-grid" id="cornerPositionGroup">
+                  <button type="button" class="pos-btn active" data-corner="top-right">أعلى اليمين</button>
+                  <button type="button" class="pos-btn" data-corner="top-left">أعلى اليسار</button>
+                  <button type="button" class="pos-btn" data-corner="bottom-right">أسفل اليمين</button>
+                  <button type="button" class="pos-btn" data-corner="bottom-left">أسفل اليسار</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
 
-        <section class="panel settings-card">
-          <div class="card-header">
-            <h3 id="savedSitesLabel" class="card-title">المواقع المحفوظة (0)</h3>
+        <!-- 3. Hold-to-Boost -->
+        <section class="panel settings-card accordion-card" data-ui-id="settings.boost">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span class="card-title" data-ui-label="settings.boost">التسريع بالضغط المطوّل (Hold-to-Boost)</span>
+            </button>
+            <input type="checkbox" id="optBoostEnabled" class="toggle-input accordion-toggle" checked aria-label="تفعيل التسريع بالضغط المطوّل" />
           </div>
-          <div id="sitesList" class="sites-list"></div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <div id="boostControlsWrap" class="boost-controls-wrap">
+                <div class="setting-row">
+                  <span class="setting-label">سرعة التسريع المؤقت</span>
+                  <div class="inline-num-wrap">
+                    <input
+                      type="number"
+                      id="optBoostSpeed"
+                      class="mini-num-input"
+                      min="1.25"
+                      max="16"
+                      step="0.25"
+                      value="2"
+                      aria-label="سرعة التسريع المؤقت"
+                    />
+                    <span class="inline-unit">x</span>
+                  </div>
+                </div>
 
-          <form id="addSiteForm" class="add-site-form">
-            <input
-              id="newSiteHost"
-              type="text"
-              placeholder="مثال: youtube.com"
-              autocomplete="off"
-              required
-            />
-            <input
-              id="newSiteSpeed"
-              type="number"
-              min="0.25"
-              max="16"
-              step="0.05"
-              value="2"
-              required
-            />
-            <button type="submit" class="action-btn">إضافة</button>
-          </form>
+                <div class="setting-row">
+                  <span class="setting-label">مهلة التفعيل (مللي ثانية)</span>
+                  <div class="inline-num-wrap">
+                    <input
+                      type="number"
+                      id="optBoostDelay"
+                      class="mini-num-input"
+                      min="100"
+                      max="1500"
+                      step="20"
+                      value="280"
+                      aria-label="مهلة التفعيل بالمللي ثانية"
+                    />
+                    <span class="inline-unit">ms</span>
+                  </div>
+                </div>
+
+                <div class="setting-row setting-col">
+                  <span class="setting-label">طريقة التفعيل</span>
+                  <div class="seg-grid seg-3" id="boostTriggerGroup">
+                    <button type="button" class="pos-btn active" data-trigger="mouse">الماوس</button>
+                    <button type="button" class="pos-btn" data-trigger="key">مفتاح</button>
+                    <button type="button" class="pos-btn" data-trigger="both">كلاهما</button>
+                  </div>
+                </div>
+
+                <div id="boostKeyRow" class="setting-row">
+                  <span class="setting-label">مفتاح الضغط المطوّل</span>
+                  <select id="optBoostKey" class="mini-select" aria-label="مفتاح الضغط المطوّل">
+                    <option value="Space">Space</option>
+                    <option value="ShiftRight">Right Shift</option>
+                    <option value="ShiftLeft">Left Shift</option>
+                    <option value="KeyB">B</option>
+                    <option value="KeyZ">Z</option>
+                    <option value="Backquote">`</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. المواقع المحظورة -->
+        <section class="panel settings-card accordion-card" data-ui-id="settings.blockedSites">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span class="card-title" data-ui-label="settings.blockedSites">المواقع المحظورة</span>
+            </button>
+          </div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <div id="siteRulesCurrentBox" class="site-rule-current">
+                <div class="site-rule-host-row">
+                  <span class="setting-label">الموقع الحالي:</span>
+                  <span id="siteRulesCurrentHost" class="site-rule-host">—</span>
+                </div>
+
+                <label id="siteRulePrimaryRow" class="setting-row">
+                  <span id="siteRulePrimaryLabel" class="setting-label">تعطيل الإضافة في هذا الموقع</span>
+                  <input type="checkbox" id="optSiteRulePrimary" class="toggle-input" />
+                </label>
+
+                <label id="siteRuleShortcutsRow" class="setting-row">
+                  <span class="setting-label">تعطيل الاختصارات والتحكم السريع هنا</span>
+                  <input type="checkbox" id="optSiteRuleNoShortcuts" class="toggle-input" />
+                </label>
+              </div>
+
+              <div class="card-header">
+                <span id="savedSiteRulesLabel" class="setting-label">المواقع المحظورة (0)</span>
+              </div>
+              <div id="siteRulesList" class="sites-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. قنوات يوتيوب المحفوظة -->
+        <section class="panel settings-card yt-panel accordion-card" data-ui-id="settings.ytChannels">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span id="savedYtChannelsLabel" class="card-title yt-label">قنوات يوتيوب المحفوظة (0)</span>
+            </button>
+          </div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <div id="ytChannelsList" class="sites-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. المواقع المحفوظة -->
+        <section class="panel settings-card accordion-card" data-ui-id="settings.savedSites">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span id="savedSitesLabel" class="card-title">المواقع المحفوظة (0)</span>
+            </button>
+          </div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <div id="sitesList" class="sites-list"></div>
+
+              <form id="addSiteForm" class="add-site-form">
+                <input
+                  id="newSiteHost"
+                  type="text"
+                  placeholder="مثال: youtube.com"
+                  autocomplete="off"
+                  required
+                />
+                <input
+                  id="newSiteSpeed"
+                  type="number"
+                  min="0.25"
+                  max="16"
+                  step="0.05"
+                  value="2"
+                  required
+                />
+                <button type="submit" class="action-btn">إضافة</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. النسخ الاحتياطي للإعدادات -->
+        <section class="panel settings-card accordion-card" data-ui-id="settings.backup">
+          <div class="accordion-header">
+            <button type="button" class="accordion-trigger" aria-expanded="false">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span class="card-title" data-ui-label="settings.backup">النسخ الاحتياطي للإعدادات (JSON)</span>
+            </button>
+          </div>
+          <div class="accordion-body">
+            <div class="accordion-inner">
+              <div class="backup-actions">
+                <button id="exportSettingsBtn" class="action-btn backup-btn" type="button">تصدير الإعدادات</button>
+                <button id="importSettingsBtn" class="action-btn backup-btn" type="button">استيراد الإعدادات</button>
+                <input id="importSettingsFile" type="file" accept=".json,application/json" class="hidden" />
+              </div>
+              <div id="backupStatusMsg" class="backup-status hidden" role="status"></div>
+            </div>
+          </div>
         </section>
       </div>
     </div>
