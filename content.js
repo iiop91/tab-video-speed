@@ -3359,14 +3359,17 @@
   let boostStartX = 0;
   let boostStartY = 0;
   let boostPointerId = null;
+  let boostWasPlaying = false;
+  let boostPendingKeyVideo = null;
   let boostSavedActiveSpeed = undefined;
   let boostSessionId = 0;
   let boostPostReleaseTimer = null;
   let boostRateChangeTarget = null;
+  let playbackGuardTimer = null;
   const boostedMediaRates = new WeakMap();
   const boostedMediaSet = new Set();
-  let clickSuppressHandler = null;
-  let clickSuppressTimer = null;
+  let releaseSuppressHandler = null;
+  let releaseSuppressTimer = null;
 
   function clearBoostPostReleaseTimer() {
     if (boostPostReleaseTimer !== null) {
@@ -3408,14 +3411,42 @@
     } catch (_) {}
   }
 
-  function clearClickSuppressor() {
-    if (clickSuppressTimer) {
-      clearTimeout(clickSuppressTimer);
-      clickSuppressTimer = null;
+  function clearPlaybackGuard() {
+    if (playbackGuardTimer !== null) {
+      clearTimeout(playbackGuardTimer);
+      playbackGuardTimer = null;
     }
-    if (clickSuppressHandler) {
-      window.removeEventListener('click', clickSuppressHandler, { capture: true });
-      clickSuppressHandler = null;
+  }
+
+  function runPlaybackGuard(video, expectedPlaying) {
+    clearPlaybackGuard();
+    if (!expectedPlaying || !video || !isVideoElement(video)) return;
+    const guardPlay = () => {
+      if (!video.isConnected || siteExcluded) return;
+      if (video.paused && !video.ended) {
+        try {
+          const p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) {}
+      }
+    };
+    guardPlay();
+    playbackGuardTimer = setTimeout(() => {
+      playbackGuardTimer = null;
+      guardPlay();
+    }, 150);
+  }
+
+  function clearClickSuppressor() {
+    if (releaseSuppressTimer) {
+      clearTimeout(releaseSuppressTimer);
+      releaseSuppressTimer = null;
+    }
+    if (releaseSuppressHandler) {
+      window.removeEventListener('pointerup', releaseSuppressHandler, { capture: true });
+      window.removeEventListener('mouseup', releaseSuppressHandler, { capture: true });
+      window.removeEventListener('click', releaseSuppressHandler, { capture: true });
+      releaseSuppressHandler = null;
     }
   }
 
@@ -3428,16 +3459,17 @@
     return Boolean(e.target instanceof Element && e.target.closest && e.target.closest('#__tvs-corner-indicator-host'));
   }
 
-  function installOneShotClickSuppressor() {
+  function installMouseReleaseSuppressor() {
     clearClickSuppressor();
-    clickSuppressHandler = (ev) => {
+    releaseSuppressHandler = (ev) => {
       if (isCornerIndicatorEvent(ev)) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
-      clearClickSuppressor();
     };
-    window.addEventListener('click', clickSuppressHandler, { capture: true });
-    clickSuppressTimer = setTimeout(clearClickSuppressor, 150);
+    window.addEventListener('pointerup', releaseSuppressHandler, { capture: true });
+    window.addEventListener('mouseup', releaseSuppressHandler, { capture: true });
+    window.addEventListener('click', releaseSuppressHandler, { capture: true });
+    releaseSuppressTimer = setTimeout(clearClickSuppressor, 300);
   }
 
   function isInteractiveTargetForBoost(e) {
@@ -3495,8 +3527,8 @@
     let best = null;
     let bestScore = -1;
     for (const v of mediaList) {
-      const { rect, visible, area } = getVisibleMetrics(v);
-      if (!visible || !rect) continue;
+      const { rect, area } = getVisibleMetrics(v);
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
       if (
         e.clientX >= rect.left &&
         e.clientX <= rect.right &&
@@ -3532,6 +3564,9 @@
     attachBoostRateChangeListener(video);
     syncMainWorld(boostRate);
     applySpeedToMediaElement(video, boostRate);
+    if (source === 'mouse') {
+      runPlaybackGuard(video, boostWasPlaying);
+    }
     SmartOSD.show(boostRate, { media: video, label: 'تسريع مؤقت', duration: 900 });
   }
 
@@ -3541,8 +3576,12 @@
       boostTimer = null;
     }
     boostPointerId = null;
+    boostPendingKeyVideo = null;
     if (!boostActive) return;
 
+    const wasMouseBoost = boostSource === 'mouse';
+    const shouldKeepPlaying = wasMouseBoost && boostWasPlaying;
+    boostWasPlaying = false;
     boostActive = false;
     boostSource = null;
     detachBoostRateChangeListener();
@@ -3568,6 +3607,10 @@
       boostedMediaRates.delete(m);
     }
     boostedMediaSet.clear();
+
+    if (shouldKeepPlaying && lastMedia) {
+      runPlaybackGuard(lastMedia, true);
+    }
 
     const releasedSession = ++boostSessionId;
     clearBoostPostReleaseTimer();
@@ -3600,6 +3643,9 @@
       boostTimer = null;
     }
     boostPointerId = null;
+    boostPendingKeyVideo = null;
+    boostWasPlaying = false;
+    clearPlaybackGuard();
     if (boostActive) {
       releaseHoldBoost(false);
     }
@@ -3618,6 +3664,7 @@
     boostStartX = e.clientX;
     boostStartY = e.clientY;
     boostPointerId = e.pointerId;
+    boostWasPlaying = !targetVideo.paused && !targetVideo.ended;
     boostTimer = setTimeout(() => {
       engageHoldBoost('mouse', targetVideo);
     }, holdToBoost.holdDelayMs);
@@ -3631,6 +3678,7 @@
       clearTimeout(boostTimer);
       boostTimer = null;
       boostPointerId = null;
+      boostWasPlaying = false;
     }
   };
 
@@ -3640,10 +3688,13 @@
       clearTimeout(boostTimer);
       boostTimer = null;
       boostPointerId = null;
+      boostWasPlaying = false;
     }
     if (boostActive && boostSource === 'mouse') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      installMouseReleaseSuppressor();
       releaseHoldBoost(true);
-      installOneShotClickSuppressor();
     }
   };
 
@@ -3654,6 +3705,7 @@
       clearTimeout(boostTimer);
       boostTimer = null;
       boostPointerId = null;
+      boostWasPlaying = false;
     }
   };
 
@@ -3664,40 +3716,60 @@
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isInputFocusedForBoostKey(e)) return;
 
-    if (e.repeat) {
-      if (boostActive && boostSource === 'key') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }
-      return;
-    }
-
-    if (boostActive || boostTimer !== null) return;
     const targetVideo = pickActiveMedia();
     if (!targetVideo || !isVideoElement(targetVideo)) return;
 
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    if (e.repeat || boostActive || boostTimer !== null) {
+      return;
+    }
+
+    boostPendingKeyVideo = targetVideo;
     boostTimer = setTimeout(() => {
-      engageHoldBoost('key', targetVideo);
+      const v = boostPendingKeyVideo;
+      boostPendingKeyVideo = null;
+      engageHoldBoost('key', v);
     }, holdToBoost.holdDelayMs);
   };
 
   const onBoostKeyPress = (e) => {
-    if (!boostActive || boostSource !== 'key') return;
+    if (siteExcluded || siteShortcutsDisabled || !holdToBoost.enabled) return;
+    if (holdToBoost.triggerMode !== 'key' && holdToBoost.triggerMode !== 'both') return;
     if (e.code !== holdToBoost.boostKey) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (isInputFocusedForBoostKey(e)) return;
+    if (!boostActive && boostTimer === null) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   };
 
   const onBoostKeyUp = (e) => {
     if (e.code !== holdToBoost.boostKey) return;
-    if (boostTimer !== null) {
-      clearTimeout(boostTimer);
-      boostTimer = null;
-    }
     if (boostActive && boostSource === 'key') {
       e.preventDefault();
       e.stopImmediatePropagation();
       releaseHoldBoost(true);
+      return;
+    }
+    if (boostTimer !== null) {
+      clearTimeout(boostTimer);
+      boostTimer = null;
+      const tappedVideo = boostPendingKeyVideo || pickActiveMedia();
+      boostPendingKeyVideo = null;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (holdToBoost.boostKey === 'Space' && tappedVideo && isVideoElement(tappedVideo)) {
+        try {
+          if (tappedVideo.paused) {
+            const p = tappedVideo.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } else {
+            tappedVideo.pause();
+          }
+        } catch (_) {}
+      }
     }
   };
 
