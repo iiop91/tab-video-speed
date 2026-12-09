@@ -6,151 +6,232 @@
 </head>
 <body>
   <div class="app">
-    <header class="header">
-      <div class="title-group">
+    <!-- الشاشة الرئيسية -->
+    <div id="mainView" class="view">
+      <header class="header">
         <h1>مُسرّع التبويب</h1>
-        <span class="subtitle">لهذه الصفحة فقط</span>
+        <div class="header-actions">
+          <span id="statusPill" class="pill off">1.0x</span>
+          <button
+            id="openSettingsBtn"
+            class="gear-btn"
+            type="button"
+            title="الإعدادات والمحفوظات"
+            aria-label="الإعدادات والمحفوظات"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="updateBanner" class="update-banner hidden" role="status">
+        <div class="update-banner-info">
+          <span class="update-dot" aria-hidden="true"></span>
+          <span id="updateBannerText" class="update-banner-text">يتوفر تحديث جديد</span>
+        </div>
+        <div class="update-banner-actions">
+          <button id="updateDownloadBtn" class="update-download-btn" type="button">تحميل</button>
+          <button id="updateDismissBtn" class="update-dismiss-btn" type="button" title="إخفاء إشعار هذا الإصدار" aria-label="إخفاء">×</button>
+        </div>
       </div>
-      <span id="statusPill" class="pill off">1.0x</span>
-    </header>
 
-    <section class="panel">
-      <div class="speed-row">
-        <button id="minusBtn" class="icon-btn" title="تبطيء 0.25x-" aria-label="تبطيء">−</button>
+      <section class="panel">
+        <div class="speed-row">
+          <button id="minusBtn" class="icon-btn" type="button" title="تبطيء 0.25x-" aria-label="تبطيء">−</button>
 
-        <div class="readout-wrap" id="readoutWrap" title="اضغط لكتابة سرعة مخصصة">
-          <div id="speedDisplay" class="speed-readout">
-            <span id="speedValue">1.0</span><span class="unit">x</span>
+          <div class="readout-wrap" id="readoutWrap" title="اضغط لكتابة سرعة مخصصة">
+            <div id="speedDisplay" class="speed-readout">
+              <span id="speedValue">1.0</span><span class="unit">x</span>
+            </div>
+            <input
+              id="customSpeedInput"
+              class="custom-speed-input hidden"
+              type="number"
+              min="0.25"
+              max="16"
+              step="0.05"
+              aria-label="سرعة مخصصة"
+            />
           </div>
+
+          <button id="plusBtn" class="icon-btn" type="button" title="تسريع 0.25x+" aria-label="تسريع">+</button>
+        </div>
+
+        <div class="slider-wrap">
           <input
-            id="customSpeedInput"
-            class="custom-speed-input hidden"
-            type="number"
+            id="speedSlider"
+            type="range"
             min="0.25"
-            max="16"
-            step="0.05"
-            aria-label="سرعة مخصصة"
+            max="8"
+            step="0.25"
+            value="1"
+            aria-label="شريط السرعة"
           />
+          <div class="slider-ticks">
+            <span>0.25</span>
+            <span>1x</span>
+            <span>2x</span>
+            <span>4x</span>
+            <span>6x</span>
+            <span>8x</span>
+          </div>
         </div>
 
-        <button id="plusBtn" class="icon-btn" title="تسريع 0.25x+" aria-label="تسريع">+</button>
-      </div>
-
-      <div class="slider-wrap">
-        <input
-          id="speedSlider"
-          type="range"
-          min="0.25"
-          max="8"
-          step="0.25"
-          value="1"
-          aria-label="شريط السرعة"
-        />
-        <div class="slider-ticks">
-          <span>0.25</span>
-          <span>1x</span>
-          <span>2x</span>
-          <span>4x</span>
-          <span>6x</span>
-          <span>8x</span>
+        <div class="presets">
+          <button class="preset-btn" type="button" data-speed="1">1x</button>
+          <button class="preset-btn" type="button" data-speed="1.25">1.25x</button>
+          <button class="preset-btn" type="button" data-speed="1.5">1.5x</button>
+          <button class="preset-btn" type="button" data-speed="2">2x</button>
+          <button class="preset-btn" type="button" data-speed="3">3x</button>
         </div>
-      </div>
 
-      <div class="presets">
-        <button class="preset-btn" data-speed="1">1x</button>
-        <button class="preset-btn" data-speed="1.25">1.25x</button>
-        <button class="preset-btn" data-speed="1.5">1.5x</button>
-        <button class="preset-btn" data-speed="1.75">1.75x</button>
-        <button class="preset-btn" data-speed="2">2x</button>
-        <button class="preset-btn" data-speed="2.5">2.5x</button>
-        <button class="preset-btn" data-speed="3">3x</button>
-        <button class="preset-btn" data-speed="4">4x</button>
-        <button class="preset-btn" data-speed="8">8x</button>
-        <button class="preset-btn" data-speed="16">16x</button>
-      </div>
+        <div class="bottom-controls">
+          <button id="fineMinusBtn" class="subtle-btn" type="button">-0.1x</button>
+          <button id="resetBtn" class="subtle-btn reset-btn" type="button">إرجاع 1x</button>
+          <button id="finePlusBtn" class="subtle-btn" type="button">+0.1x</button>
+        </div>
 
-      <div class="bottom-controls">
-        <button id="fineMinusBtn" class="subtle-btn">-0.1x</button>
-        <button id="resetBtn" class="subtle-btn reset-btn">إرجاع 1x</button>
-        <button id="finePlusBtn" class="subtle-btn">+0.1x</button>
-      </div>
-    </section>
+        <div id="timeRemainingCard" class="time-card hidden">
+          <div class="time-card-top">
+            <span class="time-card-label">الوقت المتبقي الفعلي</span>
+            <span id="adjustedRemainingVal" class="time-card-primary">—</span>
+          </div>
+          <div id="timeCardSubRow" class="time-card-sub">
+            <span id="timeSavedText" class="time-saved hidden"></span>
+            <span id="timeEtaText" class="time-eta"></span>
+          </div>
+        </div>
+      </section>
 
-    <section id="ytChannelPanel" class="panel site-panel yt-panel hidden">
-      <div class="site-current hidden" id="ytCurrentRow">
-        <div class="site-meta">
-          <span class="site-label yt-label">قناة يوتيوب الحالية</span>
-          <span id="ytChannelNameText" class="site-host yt-channel-name">—</span>
+      <section id="quickSaveBar" class="panel quick-save-bar hidden">
+        <div class="quick-save-meta">
+          <span id="quickSaveBadge" class="quick-save-badge">الموقع</span>
+          <span id="quickSaveTarget" class="quick-save-target">—</span>
         </div>
         <div class="site-actions">
-          <button id="saveYtChannelBtn" class="action-btn yt-save-btn">حفظ للقناة</button>
-          <button id="removeYtChannelBtn" class="action-btn danger hidden">حذف</button>
+          <button id="quickSaveBtn" class="action-btn" type="button">حفظ</button>
+          <button id="quickRemoveBtn" class="action-btn danger hidden" type="button">حذف</button>
         </div>
-      </div>
+      </section>
 
-      <button id="toggleYtChannelsBtn" class="drawer-toggle" type="button">
-        <span id="savedYtChannelsLabel">قنوات يوتيوب المحفوظة (0)</span>
-        <span id="ytDrawerArrow" class="arrow">▾</span>
-      </button>
-
-      <div id="ytChannelsDrawer" class="sites-drawer hidden">
-        <div id="ytChannelsList" class="sites-list"></div>
-      </div>
-    </section>
-
-    <section class="panel site-panel">
-      <div class="site-current" id="siteCurrentRow">
-        <div class="site-meta">
-          <span class="site-label">الافتراضي لهذا الموقع</span>
-          <span id="currentHostText" class="site-host">—</span>
+      <footer class="footer">
+        <div class="status-line">
+          <span id="infoDot" class="dot"></span>
+          <span id="infoText">جاري الفحص...</span>
         </div>
-        <div class="site-actions">
-          <button id="saveSiteBtn" class="action-btn">حفظ</button>
-          <button id="removeSiteBtn" class="action-btn danger hidden">حذف</button>
+        <div class="shortcuts">
+          <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>]</kbd></span> تسريع</span>
+          <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>[</kbd></span> تبطيء</span>
+          <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>\</kbd></span> 1x</span>
         </div>
-      </div>
+      </footer>
+    </div>
 
-      <button id="toggleSitesBtn" class="drawer-toggle" type="button">
-        <span id="savedSitesLabel">المواقع المحفوظة (0)</span>
-        <span id="drawerArrow" class="arrow">▾</span>
-      </button>
+    <!-- شاشة الإعدادات والمحفوظات -->
+    <div id="settingsView" class="view settings-view hidden">
+      <header class="header settings-header">
+        <button id="closeSettingsBtn" class="back-btn" type="button" aria-label="رجوع">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+          <span>رجوع</span>
+        </button>
+        <h2 class="settings-heading">الإعدادات</h2>
+      </header>
 
-      <div id="sitesDrawer" class="sites-drawer hidden">
-        <div id="sitesList" class="sites-list"></div>
+      <div class="settings-scroll">
+        <section class="panel settings-card">
+          <h3 class="card-title">المؤشر العائم والوقت المتبقي</h3>
 
-        <form id="addSiteForm" class="add-site-form">
-          <input
-            id="newSiteHost"
-            type="text"
-            placeholder="مثال: youtube.com"
-            autocomplete="off"
-            required
-          />
-          <input
-            id="newSiteSpeed"
-            type="number"
-            min="0.25"
-            max="16"
-            step="0.05"
-            value="2"
-            required
-          />
-          <button type="submit" class="action-btn">إضافة</button>
-        </form>
-      </div>
-    </section>
+          <label class="setting-row">
+            <span class="setting-label">المؤشر العائم الذكي (Smart OSD)</span>
+            <input type="checkbox" id="optOsdEnabled" class="toggle-input" checked />
+          </label>
 
-    <footer class="footer">
-      <div class="status-line">
-        <span id="infoDot" class="dot"></span>
-        <span id="infoText">جاري الفحص...</span>
+          <label id="osdShowRemainingRow" class="setting-row">
+            <span class="setting-label">إظهار الوقت المتبقي داخل المؤشر</span>
+            <input type="checkbox" id="optOsdShowRemaining" class="toggle-input" checked />
+          </label>
+
+          <div id="osdPositionRow" class="setting-row setting-col">
+            <span class="setting-label">موضع المؤشر على الفيديو</span>
+            <div class="pos-grid" id="osdPositionGroup">
+              <button type="button" class="pos-btn active" data-pos="top-right">أعلى اليمين</button>
+              <button type="button" class="pos-btn" data-pos="top-left">أعلى اليسار</button>
+              <button type="button" class="pos-btn" data-pos="center">الوسط</button>
+              <button type="button" class="pos-btn" data-pos="bottom-center">أسفل الوسط</button>
+            </div>
+          </div>
+
+          <label class="setting-row">
+            <span class="setting-label">التسريع بـ <span dir="ltr">Shift + عجلة الماوس</span></span>
+            <input type="checkbox" id="optShiftWheel" class="toggle-input" checked />
+          </label>
+
+          <div class="setting-divider"></div>
+
+          <label class="setting-row">
+            <span class="setting-label">الوقت المتبقي داخل شريط المشغّل</span>
+            <input type="checkbox" id="optYtInPlayer" class="toggle-input" checked />
+          </label>
+
+          <label class="setting-row">
+            <span class="setting-label">المؤشر العائم في الزاوية (فوق أي فيديو)</span>
+            <input type="checkbox" id="optCornerIndicator" class="toggle-input" />
+          </label>
+
+          <div id="cornerPositionRow" class="setting-row setting-col is-disabled">
+            <div class="setting-label-row">
+              <span class="setting-label">زاوية المؤشر العائم</span>
+              <span class="setting-hint">يبتعد تلقائياً • قابل للسحب</span>
+            </div>
+            <div class="pos-grid" id="cornerPositionGroup">
+              <button type="button" class="pos-btn active" data-corner="top-right">أعلى اليمين</button>
+              <button type="button" class="pos-btn" data-corner="top-left">أعلى اليسار</button>
+              <button type="button" class="pos-btn" data-corner="bottom-right">أسفل اليمين</button>
+              <button type="button" class="pos-btn" data-corner="bottom-left">أسفل اليسار</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel settings-card yt-panel">
+          <div class="card-header">
+            <h3 id="savedYtChannelsLabel" class="card-title yt-label">قنوات يوتيوب المحفوظة (0)</h3>
+          </div>
+          <div id="ytChannelsList" class="sites-list"></div>
+        </section>
+
+        <section class="panel settings-card">
+          <div class="card-header">
+            <h3 id="savedSitesLabel" class="card-title">المواقع المحفوظة (0)</h3>
+          </div>
+          <div id="sitesList" class="sites-list"></div>
+
+          <form id="addSiteForm" class="add-site-form">
+            <input
+              id="newSiteHost"
+              type="text"
+              placeholder="مثال: youtube.com"
+              autocomplete="off"
+              required
+            />
+            <input
+              id="newSiteSpeed"
+              type="number"
+              min="0.25"
+              max="16"
+              step="0.05"
+              value="2"
+              required
+            />
+            <button type="submit" class="action-btn">إضافة</button>
+          </form>
+        </section>
       </div>
-      <div class="shortcuts">
-        <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>]</kbd></span> تسريع</span>
-        <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>[</kbd></span> تبطيء</span>
-        <span><span dir="ltr"><kbd>R-Alt</kbd>+<kbd>\</kbd></span> 1x</span>
-      </div>
-    </footer>
+    </div>
   </div>
 
   <script src="popup.js"></script>

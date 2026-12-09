@@ -2,7 +2,101 @@
 
 const SITE_DEFAULTS_KEY = 'siteDefaults';
 const YT_CHANNELS_KEY = 'ytChannelSpeeds';
+const GITHUB_REPO = 'iiop91/tab-video-speed';
+const UPDATE_CACHE_KEY = 'githubUpdateCache';
+const UPDATE_DISMISSED_KEY = 'dismissedUpdateVersion';
+const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const UPDATE_FAIL_RETRY_MS = 15 * 60 * 1000;
 const tabQueues = new Map();
+
+function normalizeVersion(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw.trim().replace(/^v/i, '').split('-')[0].trim();
+}
+
+function compareVersions(a, b) {
+  const pa = normalizeVersion(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b).split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+async function checkForGitHubUpdate() {
+  const emptyResult = { hasUpdate: false, latestVersion: null, downloadUrl: null };
+  try {
+    const currentVersion = normalizeVersion(chrome.runtime.getManifest().version || '0.0.0');
+    const stored = await chrome.storage.local.get([UPDATE_CACHE_KEY, UPDATE_DISMISSED_KEY]);
+    const cache = stored && stored[UPDATE_CACHE_KEY] && typeof stored[UPDATE_CACHE_KEY] === 'object'
+      ? stored[UPDATE_CACHE_KEY]
+      : {};
+    const dismissedVersion = normalizeVersion(stored && stored[UPDATE_DISMISSED_KEY]);
+
+    const now = Date.now();
+    const isCacheFresh = typeof cache.checkedAt === 'number' && (now - cache.checkedAt) < UPDATE_CHECK_INTERVAL_MS;
+    const isRecentFail = typeof cache.lastFailedAt === 'number' && (now - cache.lastFailedAt) < UPDATE_FAIL_RETRY_MS;
+
+    let latestVersion = normalizeVersion(cache.latestVersion);
+    let downloadUrl = typeof cache.downloadUrl === 'string' ? cache.downloadUrl : null;
+
+    if (!isCacheFresh && !isRecentFail) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+          method: 'GET',
+          headers: { Accept: 'application/vnd.github+json' },
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const data = await res.json();
+          const fetchedVer = normalizeVersion(data && data.tag_name);
+          const fetchedUrl =
+            (data && typeof data.html_url === 'string' && data.html_url) ||
+            `https://github.com/${GITHUB_REPO}/releases/latest`;
+          if (fetchedVer) {
+            latestVersion = fetchedVer;
+            downloadUrl = fetchedUrl;
+            await chrome.storage.local.set({
+              [UPDATE_CACHE_KEY]: {
+                checkedAt: now,
+                latestVersion,
+                downloadUrl
+              }
+            });
+          }
+        } else {
+          await chrome.storage.local.set({
+            [UPDATE_CACHE_KEY]: { ...cache, lastFailedAt: now }
+          });
+        }
+      } catch (_) {
+        clearTimeout(timeoutId);
+        await chrome.storage.local.set({
+          [UPDATE_CACHE_KEY]: { ...cache, lastFailedAt: now }
+        }).catch(() => {});
+      }
+    }
+
+    if (!latestVersion) return emptyResult;
+    const isNewer = compareVersions(latestVersion, currentVersion) > 0;
+    const isDismissed = Boolean(dismissedVersion && dismissedVersion === latestVersion);
+    return {
+      hasUpdate: isNewer && !isDismissed,
+      latestVersion,
+      downloadUrl: downloadUrl || `https://github.com/${GITHUB_REPO}/releases/latest`
+    };
+  } catch (_) {
+    return emptyResult;
+  }
+}
 
 function enqueueTabOperation(tabId, operation) {
   const prev = tabQueues.get(tabId) || Promise.resolve();
@@ -222,8 +316,13 @@ chrome.runtime.onStartup.addListener(() => {
   injectIntoExistingTabs();
 });
 
+function createSpeedOpId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, silent = false } = {}) {
   const cleanSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
+  const opId = createSpeedOpId();
   let resolvedHost = host;
   if (!resolvedHost) {
     try {
@@ -235,11 +334,12 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
   await saveTabState(tabId, { speed: cleanSpeed, host: resolvedHost, manual });
   await updateTabBadge(tabId, cleanSpeed, true);
 
-  // إرسال فوري لجميع الإطارات النشطة في التبويب (يشمل iframes و about:blank)
+  // إرسال فوري لجميع الإطارات النشطة في التبويب (يشمل iframes و about:blank) مع معرّف عملية لمنع تكرار المؤشر
   await chrome.tabs.sendMessage(tabId, {
     type: 'APPLY_TAB_SPEED',
     speed: cleanSpeed,
-    silent
+    silent,
+    opId
   }).catch(() => {});
 
   await ensureScriptsInTab(tabId);
@@ -258,13 +358,13 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
 
   const isoResults = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
-    func: (spd, isSilent) => {
+    func: (spd, isSilent, id) => {
       if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.setSpeed(spd, isSilent);
+        return window.__tabVideoSpeedController.setSpeed(spd, isSilent, { opId: id });
       }
       return null;
     },
-    args: [cleanSpeed, silent]
+    args: [cleanSpeed, silent, opId]
   }).catch(() => []);
 
   const countMain = Array.isArray(mainResults)
@@ -278,6 +378,7 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
 }
 
 async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent = false } = {}) {
+  const opId = createSpeedOpId();
   let resolvedHost = host;
   if (!resolvedHost) {
     try {
@@ -292,7 +393,8 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent =
 
   await chrome.tabs.sendMessage(tabId, {
     type: 'APPLY_TAB_RESET',
-    silent
+    silent,
+    opId
   }).catch(() => {});
 
   await chrome.scripting.executeScript({
@@ -308,13 +410,13 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent =
 
   const isoResults = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
-    func: (isSilent) => {
+    func: (isSilent, id) => {
       if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.resetSpeed(isSilent);
+        return window.__tabVideoSpeedController.resetSpeed(isSilent, { opId: id });
       }
       return null;
     },
-    args: [silent]
+    args: [silent, opId]
   }).catch(() => []);
 
   const totalVideos = Array.isArray(isoResults)
@@ -373,8 +475,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else {
         await updateTabBadge(tabId, 1, false);
       }
-      sendResponse({ speed: resolved.speed });
+      sendResponse({ speed: resolved.speed, source: resolved.source });
     });
+    return true;
+  }
+
+  if (msg.type === 'TAB_GET_TIME_INFO') {
+    const tabId = msg.tabId || (sender.tab && sender.tab.id);
+    if (!tabId) {
+      sendResponse({ hasVideo: false });
+      return;
+    }
+    chrome.scripting
+      .executeScript({
+        target: { tabId, allFrames: true },
+        func: () =>
+          window.__tabVideoSpeedController &&
+          typeof window.__tabVideoSpeedController.getVideoTimeInfo === 'function'
+            ? window.__tabVideoSpeedController.getVideoTimeInfo()
+            : null
+      })
+      .then((results) => {
+        let best = null;
+        for (const r of results || []) {
+          const info = r && r.result;
+          if (!info || !info.hasVideo) continue;
+          if (!best) {
+            best = info;
+            continue;
+          }
+          if (!info.paused && best.paused) {
+            best = info;
+          } else if (info.paused === best.paused && (info.area || 0) > (best.area || 0)) {
+            best = info;
+          }
+        }
+        sendResponse(best || { hasVideo: false });
+      })
+      .catch(() => sendResponse({ hasVideo: false }));
     return true;
   }
 
@@ -521,10 +659,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'DISMISS_UPDATE_NOTICE') {
+    const cleanVer = normalizeVersion(msg.version);
+    if (!cleanVer) {
+      sendResponse({ ok: false });
+      return;
+    }
+    chrome.storage.local
+      .set({ [UPDATE_DISMISSED_KEY]: cleanVer })
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (msg.type === 'TAB_GET_STATUS') {
     const tabId = msg.tabId;
     if (!tabId) return;
     (async () => {
+      const updatePromise = checkForGitHubUpdate();
       let tabUrl = '';
       try {
         const tab = await chrome.tabs.get(tabId);
@@ -562,6 +714,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       let currentRate = 1;
       let ytChannel = null;
+      let bestTimeInfo = null;
       for (const r of isoResults || []) {
         if (r && r.result) {
           if (r.result.videoCount > 0 && r.result.currentRate && currentRate === 1) {
@@ -570,10 +723,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (r.result.ytChannel && !ytChannel) {
             ytChannel = r.result.ytChannel;
           }
+          const ti = r.result.timeInfo;
+          if (ti && ti.hasVideo) {
+            if (
+              !bestTimeInfo ||
+              (!ti.paused && bestTimeInfo.paused) ||
+              (ti.paused === bestTimeInfo.paused && (ti.area || 0) > (bestTimeInfo.area || 0))
+            ) {
+              bestTimeInfo = ti;
+            }
+          }
         }
       }
 
       const ytChannels = await getYtChannels();
+      const updateInfo = await updatePromise;
 
       sendResponse({
         activeSpeed: resolved.speed,
@@ -584,7 +748,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         siteDefault: resolved.siteDefault,
         siteDefaults: resolved.siteDefaults,
         ytChannel,
-        ytChannels
+        ytChannels,
+        timeInfo: bestTimeInfo || { hasVideo: false },
+        hasUpdate: Boolean(updateInfo && updateInfo.hasUpdate),
+        latestVersion: (updateInfo && updateInfo.latestVersion) || null,
+        downloadUrl: (updateInfo && updateInfo.downloadUrl) || null
       });
     })();
     return true;
