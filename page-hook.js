@@ -1,25 +1,33 @@
 (() => {
-  if (window.__tabVideoSpeedMainHookVersion === '2.3.0') return;
+  const HOOK_VERSION = '2.3.1';
+  if (window.__tabVideoSpeedMainHookVersion === HOOK_VERSION) return;
   if (window.__tabVideoSpeedMainHooked && window.__tabSpeedMainControl) {
-    window.__tabVideoSpeedMainHookVersion = '2.3.0';
-    document.addEventListener('__tabVideoSpeedSync', () => {
+    window.__tabVideoSpeedMainHookVersion = HOOK_VERSION;
+    if (typeof window.__tabVideoSpeedSyncHandler === 'function') {
+      document.removeEventListener('__tabVideoSpeedSync', window.__tabVideoSpeedSyncHandler);
+    }
+    window.__tabVideoSpeedSyncHandler = () => {
       const root = document.documentElement;
       if (!root || !root.hasAttribute('data-tab-video-speed')) return;
       const raw = root.getAttribute('data-tab-video-speed');
-      if (!raw || raw === 'reset') {
-        window.__tabSpeedMainControl.resetSpeed();
+      if (!raw || raw === 'reset' || raw.startsWith('reset:')) {
+        const explicitRate = raw && raw.startsWith('reset:') ? parseFloat(raw.slice(6)) : null;
+        window.__tabSpeedMainControl.resetSpeed(
+          typeof explicitRate === 'number' && Number.isFinite(explicitRate) && explicitRate > 0 ? explicitRate : null
+        );
       } else {
         const parsed = parseFloat(raw);
         if (!Number.isNaN(parsed)) {
           window.__tabSpeedMainControl.setSpeed(parsed);
         }
       }
-    });
+    };
+    document.addEventListener('__tabVideoSpeedSync', window.__tabVideoSpeedSyncHandler);
     return;
   }
   const alreadyHookedPrototype = false;
   window.__tabVideoSpeedMainHooked = true;
-  window.__tabVideoSpeedMainHookVersion = '2.3.0';
+  window.__tabVideoSpeedMainHookVersion = HOOK_VERSION;
 
   let forcedSpeed = null; // null = غير مفعّل على هذه الصفحة
   const trackedMedia = new Set();
@@ -307,12 +315,20 @@
     return { count: videoCount || trackedMedia.size, forcedSpeed };
   }
 
-  function clearMainSpeed() {
+  function clearMainSpeed(explicitRestoreRate = null) {
     forcedSpeed = null;
     scanEverything();
+    const hasExplicit =
+      typeof explicitRestoreRate === 'number' && Number.isFinite(explicitRestoreRate) && explicitRestoreRate > 0;
     let videoCount = 0;
     for (const m of trackedMedia) {
-      const restore = typeof m.__siteExpectedRate === 'number' ? m.__siteExpectedRate : 1;
+      const restore = hasExplicit
+        ? Math.max(0.25, Math.min(16, Math.round(explicitRestoreRate * 100) / 100))
+        : (typeof m.__siteExpectedRate === 'number' ? m.__siteExpectedRate : 1);
+      if (hasExplicit) {
+        m.__siteExpectedRate = restore;
+        m.__siteExpectedDefaultRate = restore;
+      }
       setRealRate(m, restore);
       if (m instanceof HTMLVideoElement || m.tagName === 'VIDEO') {
         videoCount++;
@@ -322,19 +338,26 @@
   }
 
   // جسر مزامنة فوري مع content.js داخل نفس الإطار (بما في ذلك iframes المعزولة وabout:blank)
-  document.addEventListener('__tabVideoSpeedSync', () => {
+  if (typeof window.__tabVideoSpeedSyncHandler === 'function') {
+    document.removeEventListener('__tabVideoSpeedSync', window.__tabVideoSpeedSyncHandler);
+  }
+  window.__tabVideoSpeedSyncHandler = () => {
     const root = document.documentElement;
     if (!root || !root.hasAttribute('data-tab-video-speed')) return;
     const raw = root.getAttribute('data-tab-video-speed');
-    if (!raw || raw === 'reset') {
-      clearMainSpeed();
+    if (!raw || raw === 'reset' || raw.startsWith('reset:')) {
+      const explicitRate = raw && raw.startsWith('reset:') ? parseFloat(raw.slice(6)) : null;
+      clearMainSpeed(
+        typeof explicitRate === 'number' && Number.isFinite(explicitRate) && explicitRate > 0 ? explicitRate : null
+      );
     } else {
       const parsed = parseFloat(raw);
       if (!Number.isNaN(parsed)) {
         applyMainSpeed(parsed);
       }
     }
-  });
+  };
+  document.addEventListener('__tabVideoSpeedSync', window.__tabVideoSpeedSyncHandler);
 
   window.__tabSpeedMainControl = {
     setSpeed: applyMainSpeed,

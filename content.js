@@ -1,5 +1,6 @@
 (() => {
-  const CONTROLLER_VERSION = '3.0.0';
+  const CONTROLLER_VERSION = '3.1.1';
+  const TEARDOWN_EVENT = '__tvsTeardownOldController';
   if (
     window.__tabVideoSpeedController &&
     window.__tabVideoSpeedControllerVersion === CONTROLLER_VERSION &&
@@ -19,6 +20,8 @@
   const UI_SETTINGS_KEY = 'tvsUiSettings';
   const HOLD_TO_BOOST_KEY = 'holdToBoost';
   const SITE_RULES_KEY = 'siteRules';
+  const AUTO_CONFLICT_GUARD_KEY = 'autoConflictGuardEnabled';
+  const VIDEO_BOOKMARKS_KEY = 'videoBookmarks';
 
   const DEFAULT_UI_SETTINGS = {
     osdEnabled: true,
@@ -39,11 +42,16 @@
   };
 
   let uiSettings = { ...DEFAULT_UI_SETTINGS };
-  let holdToBoost = { ...DEFAULT_HOLD_TO_BOOST };
+  // Fail-safe OFF until chrome.storage.sync loads the persisted holdToBoost setting
+  let holdToBoost = { ...DEFAULT_HOLD_TO_BOOST, enabled: false };
   let siteRules = {};
+  let autoConflictGuardEnabled = true;
   let siteExcluded = false;
   let siteShortcutsDisabled = false;
+  let siteForceAllowShortcuts = false;
   let isMounted = false;
+  let isBoostMounted = false;
+  let hasBootstrappedStorage = false;
   let hasInitializedFrame = false;
 
   let activeSpeed = null;
@@ -53,6 +61,34 @@
   let lastChildOsdAt = 0;
   let lastWheelStepAt = 0;
   const FRAME_TOKEN = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+
+  function isExtensionContextAlive() {
+    return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+  }
+
+  function selfTeardownIfOrphaned() {
+    if (isExtensionContextAlive()) return false;
+    if (typeof window.__tabVideoSpeedCleanup === 'function') {
+      try {
+        window.__tabVideoSpeedCleanup();
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  const onTeardownOldController = (e) => {
+    if (e && e.detail === FRAME_TOKEN) return;
+    if (typeof window.__tabVideoSpeedCleanup === 'function') {
+      try {
+        window.__tabVideoSpeedCleanup();
+      } catch (_) {}
+    }
+  };
+
+  try {
+    document.dispatchEvent(new CustomEvent(TEARDOWN_EVENT, { detail: FRAME_TOKEN }));
+    document.addEventListener(TEARDOWN_EVENT, onTeardownOldController);
+  } catch (_) {}
   let lastInPlayerUpdateAt = 0;
   let lastCornerUpdateAt = 0;
   let lastPointerProbeAt = 0;
@@ -84,6 +120,44 @@
     'Backslash',     // Alt + \ -> إرجاع إلى 1x
     'IntlBackslash'  // Alt + \ على لوحات المفاتيح القياسية ISO
   ]);
+
+  const BUILTIN_CONFLICT_HOSTS = new Set([
+    'figma.com', 'canva.com', 'miro.com', 'photopea.com',
+    'docs.google.com', 'sheets.google.com', 'slides.google.com',
+    'notion.so', 'vscode.dev', 'github.dev', 'codepen.io'
+  ]);
+
+  function isBuiltinConflictHost(host) {
+    if (!host || typeof host !== 'string') return false;
+    if (BUILTIN_CONFLICT_HOSTS.has(host)) return true;
+    for (const entry of BUILTIN_CONFLICT_HOSTS) {
+      if (host.endsWith(`.${entry}`)) return true;
+    }
+    return false;
+  }
+
+  function normalizeVideoUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      if (u.hostname.includes('youtube.com') && u.pathname === '/watch') {
+        const v = u.searchParams.get('v');
+        return v ? `https://www.youtube.com/watch?v=${v}` : `${u.origin}${u.pathname}`;
+      }
+      return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
+    } catch (_) {
+      return rawUrl || '';
+    }
+  }
+
+  function formatTimestamp(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(r).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
 
   function normalizeHost(input) {
     if (!input || typeof input !== 'string') return null;
@@ -144,6 +218,14 @@
       return frameHost;
     }
   })();
+  let topTabUrl = (() => {
+    try {
+      return window === window.top ? window.location.href : (document.referrer || '');
+    } catch (_) {
+      return '';
+    }
+  })();
+  const pendingTopUrlResolvers = [];
 
   function evaluateSiteRules() {
     const hosts = [];
@@ -152,22 +234,38 @@
 
     const rules = siteRules && typeof siteRules === 'object' ? siteRules : {};
     let excluded = false;
-    let disableShortcuts = false;
+    let forceAllowShortcuts = false;
+    let manualOrAutoDisabled = false;
 
     for (const h of hosts) {
       if (!Object.prototype.hasOwnProperty.call(rules, h)) continue;
       const r = rules[h];
       if (r && typeof r === 'object') {
         if (r.disabled === true) excluded = true;
-        if (r.disableShortcuts === true) disableShortcuts = true;
+        if (r.forceAllowShortcuts === true) forceAllowShortcuts = true;
+        if (r.disableShortcuts === true || r.autoConflict === true) {
+          manualOrAutoDisabled = true;
+        }
       }
     }
 
-    return { excluded, disableShortcuts };
+    let disableShortcuts = false;
+    if (forceAllowShortcuts) {
+      disableShortcuts = false;
+    } else if (manualOrAutoDisabled) {
+      disableShortcuts = true;
+    } else if (autoConflictGuardEnabled && hosts.some(isBuiltinConflictHost)) {
+      disableShortcuts = true;
+    }
+
+    return { excluded, disableShortcuts, forceAllowShortcuts };
   }
 
   function requestTopTabHost() {
     if (window === window.top) return;
+    try {
+      window.top.postMessage({ __tvsReqTopUrl: true }, '*');
+    } catch (_) {}
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) return;
     try {
       chrome.runtime.sendMessage({ type: 'GET_TOP_TAB_HOST' }, (res) => {
@@ -181,9 +279,44 @@
     } catch (_) {}
   }
 
+  function resolveTopTabUrlFast(timeoutMs = 45) {
+    if (window === window.top) {
+      return Promise.resolve(window.location.href);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (url) => {
+        if (settled) return;
+        settled = true;
+        resolve(url || topTabUrl || document.referrer || window.location.href);
+      };
+      const timer = setTimeout(() => {
+        const idx = pendingTopUrlResolvers.indexOf(onUrl);
+        if (idx !== -1) pendingTopUrlResolvers.splice(idx, 1);
+        finish(topTabUrl);
+      }, timeoutMs);
+      function onUrl(url) {
+        clearTimeout(timer);
+        finish(url);
+      }
+      pendingTopUrlResolvers.push(onUrl);
+      try {
+        window.top.postMessage({ __tvsReqTopUrl: true }, '*');
+      } catch (_) {
+        clearTimeout(timer);
+        const idx = pendingTopUrlResolvers.indexOf(onUrl);
+        if (idx !== -1) pendingTopUrlResolvers.splice(idx, 1);
+        finish(topTabUrl);
+      }
+    });
+  }
+
   const onStorageChanged = (changes, areaName) => {
-    if (areaName !== 'sync' || !changes) return;
+    if (selfTeardownIfOrphaned()) return;
+    if ((areaName !== 'sync' && areaName !== 'local') || !changes) return;
+
     if (changes[UI_SETTINGS_KEY]) {
+      const prevCornerPos = uiSettings.cornerIndicatorPosition;
       const nextVal = changes[UI_SETTINGS_KEY].newValue;
       uiSettings = {
         ...DEFAULT_UI_SETTINGS,
@@ -195,19 +328,32 @@
         } else {
           SmartOSD.reposition();
         }
+        getTrackedMediaList(true);
         updateInPlayerRemaining(true);
-        CornerIndicator.update(true);
+        CornerIndicator.applySettingsChange({
+          positionChanged: prevCornerPos !== uiSettings.cornerIndicatorPosition
+        });
       }
     }
+
     if (changes[HOLD_TO_BOOST_KEY]) {
+      const prevSpeed = holdToBoost && holdToBoost.speed;
       holdToBoost = sanitizeHoldToBoost(changes[HOLD_TO_BOOST_KEY].newValue);
       if (!holdToBoost.enabled) {
-        cancelOrReleaseHoldBoost();
+        forceDisableAndRestoreBoost(prevSpeed);
       }
+      reconcileHoldToBoostListeners();
     }
+
     if (changes[SITE_RULES_KEY]) {
       const nextRules = changes[SITE_RULES_KEY].newValue;
       siteRules = nextRules && typeof nextRules === 'object' ? nextRules : {};
+      reconcileSiteRulesState();
+    }
+
+    if (changes[AUTO_CONFLICT_GUARD_KEY]) {
+      const nextGuard = changes[AUTO_CONFLICT_GUARD_KEY].newValue;
+      autoConflictGuardEnabled = typeof nextGuard === 'boolean' ? nextGuard : true;
       reconcileSiteRulesState();
     }
   };
@@ -2312,9 +2458,32 @@
       textEl = null;
     }
 
+    function applySettingsChange({ positionChanged = false } = {}) {
+      if (!uiSettings.cornerIndicatorEnabled) {
+        hide();
+        return;
+      }
+      if (positionChanged) {
+        const active = pickActiveMedia();
+        if (active) {
+          customDragRatioMap.delete(active);
+        }
+        clearUndodgeTimers();
+        isCurrentlyDodged = false;
+        undodgeReadyAt = 0;
+        lastDodgedDx = 0;
+        lastDodgedDy = 0;
+      }
+      update(true);
+      if (positionChanged) {
+        reposition({ immediate: true });
+      }
+    }
+
     return {
       update,
       reposition,
+      applySettingsChange,
       notifyPointerOverVideo,
       notifyPointerLeftVideo,
       isDodged: () => isCurrentlyDodged,
@@ -2331,10 +2500,12 @@
     let hostEl = null;
     let shadow = null;
     let cardEl = null;
+    let mainRowEl = null;
     let iconEl = null;
     let speedEl = null;
     let labelEl = null;
     let subEl = null;
+    let noticeEl = null;
     let hideTimer = null;
     let isVisible = false;
     let lastRateShown = 1;
@@ -2450,6 +2621,20 @@
             direction: rtl;
             line-height: 1.2;
           }
+          .osd-card.notice-mode {
+            max-width: 300px;
+            padding: 8px 13px;
+          }
+          .osd-notice {
+            font-size: 12px;
+            font-weight: 600;
+            color: #f4f4f6;
+            line-height: 1.45;
+            text-align: center;
+            white-space: normal;
+            word-break: break-word;
+            direction: rtl;
+          }
           .hidden {
             display: none !important;
           }
@@ -2458,8 +2643,8 @@
         cardEl = document.createElement('div');
         cardEl.className = 'osd-card';
 
-        const mainRow = document.createElement('div');
-        mainRow.className = 'osd-main';
+        mainRowEl = document.createElement('div');
+        mainRowEl.className = 'osd-main';
 
         iconEl = document.createElement('span');
         iconEl.className = 'osd-icon';
@@ -2467,8 +2652,8 @@
         speedEl = document.createElement('span');
         speedEl.className = 'osd-speed';
 
-        mainRow.appendChild(iconEl);
-        mainRow.appendChild(speedEl);
+        mainRowEl.appendChild(iconEl);
+        mainRowEl.appendChild(speedEl);
 
         labelEl = document.createElement('div');
         labelEl.className = 'osd-label hidden';
@@ -2476,9 +2661,13 @@
         subEl = document.createElement('div');
         subEl.className = 'osd-sub hidden';
 
-        cardEl.appendChild(mainRow);
+        noticeEl = document.createElement('div');
+        noticeEl.className = 'osd-notice hidden';
+
+        cardEl.appendChild(mainRowEl);
         cardEl.appendChild(labelEl);
         cardEl.appendChild(subEl);
+        cardEl.appendChild(noticeEl);
 
         shadow.appendChild(style);
         shadow.appendChild(cardEl);
@@ -2563,6 +2752,13 @@
       if (!uiSettings.osdEnabled) return;
       if (!ensureMounted()) return;
 
+      cardEl.classList.remove('notice-mode');
+      if (mainRowEl) mainRowEl.classList.remove('hidden');
+      if (noticeEl) {
+        noticeEl.textContent = '';
+        noticeEl.classList.add('hidden');
+      }
+
       const numericRate = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
       lastRateShown = numericRate;
 
@@ -2625,6 +2821,42 @@
       }, durationMs);
     }
 
+    function showNotice(message, options = {}) {
+      if (!uiSettings.osdEnabled || !message) return;
+      if (!ensureMounted()) return;
+
+      const activeMedia = options.media || pickActiveMedia();
+      cardEl.classList.add('notice-mode');
+      if (mainRowEl) mainRowEl.classList.add('hidden');
+      labelEl.textContent = '';
+      labelEl.classList.add('hidden');
+      subEl.textContent = '';
+      subEl.classList.add('hidden');
+      noticeEl.textContent = String(message);
+      noticeEl.classList.remove('hidden');
+
+      positionCard(activeMedia);
+
+      if (!isVisible) {
+        isVisible = true;
+        requestAnimationFrame(() => {
+          if (cardEl && isVisible) {
+            positionCard(activeMedia);
+            cardEl.classList.add('visible');
+          }
+        });
+      }
+
+      clearTimeout(hideTimer);
+      const durationMs = typeof options.duration === 'number' ? options.duration : 2200;
+      hideTimer = setTimeout(() => {
+        if (cardEl) {
+          cardEl.classList.remove('visible');
+        }
+        isVisible = false;
+      }, durationMs);
+    }
+
     function reposition() {
       if (!hostEl) return;
       ensureMounted();
@@ -2654,6 +2886,7 @@
 
     return {
       show,
+      showNotice,
       reposition,
       hideImmediate,
       destroy,
@@ -2668,6 +2901,17 @@
     const data = e && e.data;
     if (!data || typeof data !== 'object') return;
     if (window === window.top) {
+      if (data.__tvsReqTopUrl === true) {
+        try {
+          if (e.source && typeof e.source.postMessage === 'function') {
+            e.source.postMessage(
+              { __tvsTopUrlRes: true, url: window.location.href, host: frameHost },
+              '*'
+            );
+          }
+        } catch (_) {}
+        return;
+      }
       if (data.__tvsChildOsdShown === true) {
         lastChildOsdAt = Date.now();
         clearTimeout(topDeferTimer);
@@ -2676,6 +2920,19 @@
         CornerIndicator.reposition({ immediate: true });
       } else if (data.__tvsChildCornerClear === true && typeof data.token === 'string') {
         activeChildCornerMap.delete(data.token);
+      }
+    } else if (data.__tvsTopUrlRes === true && typeof data.url === 'string') {
+      topTabUrl = data.url;
+      const resolvedHost = normalizeHost(data.url);
+      if (resolvedHost && resolvedHost !== topTabHost) {
+        topTabHost = resolvedHost;
+        reconcileSiteRulesState();
+      }
+      while (pendingTopUrlResolvers.length > 0) {
+        const resolve = pendingTopUrlResolvers.shift();
+        try {
+          resolve(data.url);
+        } catch (_) {}
       }
     } else if (data.__tvsParentScrolled === true) {
       CornerIndicator.reposition({ immediate: true });
@@ -2783,11 +3040,17 @@
     } catch (_) {}
   }
 
-  function syncMainWorld(speed) {
+  function syncMainWorld(speed, restoreRate = null) {
     const root = document.documentElement;
     if (!root) return;
     try {
-      root.setAttribute('data-tab-video-speed', speed === null ? 'reset' : String(speed));
+      const attrVal =
+        speed === null
+          ? (typeof restoreRate === 'number' && Number.isFinite(restoreRate) && restoreRate > 0
+              ? `reset:${restoreRate}`
+              : 'reset')
+          : String(speed);
+      root.setAttribute('data-tab-video-speed', attrVal);
       document.dispatchEvent(new Event('__tabVideoSpeedSync'));
       root.removeAttribute('data-tab-video-speed');
     } catch (_) {}
@@ -3023,6 +3286,13 @@
   }
 
   function getCurrentRate() {
+    if (boostActive) {
+      if (activeSpeed !== null) return activeSpeed;
+      if (typeof boostPreviousRate === 'number' && Number.isFinite(boostPreviousRate) && boostPreviousRate > 0) {
+        return boostPreviousRate;
+      }
+      return 1;
+    }
     const active = pickActiveMedia();
     if (active) {
       return Math.round(active.playbackRate * 100) / 100;
@@ -3031,6 +3301,9 @@
   }
 
   function setSpeed(speed, silent = false, osdOptions = {}) {
+    if (boostActive || boostTimer !== null) {
+      cancelOrReleaseHoldBoost();
+    }
     invalidatePendingBoostRestore();
     activeSpeed = Math.max(0.25, Math.min(16, Math.round((Number(speed) || 1) * 100) / 100));
     syncMainWorld(activeSpeed);
@@ -3046,11 +3319,14 @@
   }
 
   function resetSpeed(silent = false, osdOptions = {}) {
+    if (boostActive || boostTimer !== null) {
+      cancelOrReleaseHoldBoost();
+    }
     invalidatePendingBoostRestore();
     activeSpeed = null;
     pendingSiteAutoToast = false;
     stopEnforceLoop();
-    syncMainWorld(null);
+    syncMainWorld(null, 1);
     const mediaList = findAllMediaInFrame(document);
     let videoCount = 0;
     for (const m of mediaList) {
@@ -3268,7 +3544,7 @@
     if (!el || !(el instanceof Element)) return false;
 
     const tag = el.tagName;
-    if (tag === 'TEXTAREA') {
+    if (tag === 'TEXTAREA' || tag === 'SELECT') {
       return !el.disabled && !el.readOnly;
     }
 
@@ -3326,6 +3602,45 @@
     return false;
   }
 
+  function isInteractiveWebAppContext() {
+    let active = document.activeElement;
+    const seen = new Set();
+    while (active && !seen.has(active)) {
+      seen.add(active);
+      const sr = getOpenOrClosedShadow(active);
+      if (sr && sr.activeElement && sr.activeElement !== active) {
+        active = sr.activeElement;
+      } else {
+        break;
+      }
+    }
+    if (active) {
+      const role = active.getAttribute?.('role');
+      if (
+        active.isContentEditable ||
+        role === 'textbox' ||
+        role === 'application' ||
+        active.closest?.('.monaco-editor, .CodeMirror, .cm-editor')
+      ) {
+        return true;
+      }
+    }
+    // Large interactive canvas with no playing video
+    const hasPlayingVideo =
+      Array.from(document.querySelectorAll('video')).some((v) => !v.paused && !v.ended) ||
+      Array.from(knownMediaElements).some((v) => isVideoElement(v) && v.isConnected && !v.paused && !v.ended);
+    if (!hasPlayingVideo) {
+      const canvases = document.querySelectorAll('canvas');
+      for (const c of canvases) {
+        const r = c.getBoundingClientRect();
+        if (r.width >= window.innerWidth * 0.6 && r.height >= window.innerHeight * 0.5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   // التحكم بالسرعة عبر Shift + عجلة الماوس فوق عنصر الفيديو النشط
   function findHoveredVideoForWheel(e) {
     if (typeof e.composedPath === 'function') {
@@ -3361,6 +3676,7 @@
   let boostPointerId = null;
   let boostWasPlaying = false;
   let boostPendingKeyVideo = null;
+  let boostPreviousRate = null;
   let boostSavedActiveSpeed = undefined;
   let boostSessionId = 0;
   let boostPostReleaseTimer = null;
@@ -3384,7 +3700,8 @@
   }
 
   const onBoostVideoRateChange = (e) => {
-    if (!boostActive || siteExcluded) return;
+    if (selfTeardownIfOrphaned()) return;
+    if (!holdToBoost?.enabled || !boostActive || siteExcluded) return;
     const video = e.currentTarget || boostRateChangeTarget;
     if (!video || !isVideoElement(video)) return;
     const boostRate = holdToBoost.speed;
@@ -3443,8 +3760,6 @@
       releaseSuppressTimer = null;
     }
     if (releaseSuppressHandler) {
-      window.removeEventListener('pointerup', releaseSuppressHandler, { capture: true });
-      window.removeEventListener('mouseup', releaseSuppressHandler, { capture: true });
       window.removeEventListener('click', releaseSuppressHandler, { capture: true });
       releaseSuppressHandler = null;
     }
@@ -3466,8 +3781,7 @@
       ev.preventDefault();
       ev.stopImmediatePropagation();
     };
-    window.addEventListener('pointerup', releaseSuppressHandler, { capture: true });
-    window.addEventListener('mouseup', releaseSuppressHandler, { capture: true });
+    // Suppress only the trailing click (play/pause toggle), never pointerup/mouseup so YouTube cleans up its own hold state
     window.addEventListener('click', releaseSuppressHandler, { capture: true });
     releaseSuppressTimer = setTimeout(clearClickSuppressor, 300);
   }
@@ -3546,17 +3860,36 @@
     return best;
   }
 
+  function captureNormalPreBoostRate(video) {
+    if (activeSpeed !== null && Number.isFinite(activeSpeed) && activeSpeed > 0) {
+      return activeSpeed;
+    }
+    const vRate = video && Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1;
+    if (Math.abs(vRate - holdToBoost.speed) <= 0.01) {
+      return 1;
+    }
+    return Math.round(vRate * 100) / 100;
+  }
+
   function engageHoldBoost(source, targetVideo) {
     boostTimer = null;
-    if (boostActive || siteExcluded || siteShortcutsDisabled || !holdToBoost.enabled) return;
+    if (selfTeardownIfOrphaned()) return;
+    if (!holdToBoost?.enabled) return;
+    if (boostActive || siteExcluded || siteShortcutsDisabled) return;
     const video = targetVideo && isVideoElement(targetVideo) ? targetVideo : pickActiveMedia();
     if (!video || !isVideoElement(video)) return;
 
     invalidatePendingBoostRestore();
-    const currentRate = Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1;
-    boostedMediaRates.set(video, currentRate);
+    if (boostPreviousRate === null) {
+      boostPreviousRate = captureNormalPreBoostRate(video);
+    }
+    if (!boostedMediaRates.has(video)) {
+      boostedMediaRates.set(video, boostPreviousRate);
+    }
     boostedMediaSet.add(video);
-    boostSavedActiveSpeed = activeSpeed;
+    if (boostSavedActiveSpeed === undefined) {
+      boostSavedActiveSpeed = activeSpeed;
+    }
     boostActive = true;
     boostSource = source;
 
@@ -3570,33 +3903,50 @@
     SmartOSD.show(boostRate, { media: video, label: 'تسريع مؤقت', duration: 900 });
   }
 
-  function releaseHoldBoost(showOsd = true) {
+  function endBoost(showOsd = true) {
     if (boostTimer !== null) {
       clearTimeout(boostTimer);
       boostTimer = null;
     }
     boostPointerId = null;
     boostPendingKeyVideo = null;
-    if (!boostActive) return;
+    if (!boostActive) {
+      boostPreviousRate = null;
+      boostSavedActiveSpeed = undefined;
+      return;
+    }
 
     const wasMouseBoost = boostSource === 'mouse';
     const shouldKeepPlaying = wasMouseBoost && boostWasPlaying;
+    const savedPreviousRate = boostPreviousRate;
+    const savedActive = boostSavedActiveSpeed;
+
+    // Clear active state & detach ratechange lock BEFORE restoring speed
     boostWasPlaying = false;
     boostActive = false;
     boostSource = null;
+    boostPreviousRate = null;
+    boostSavedActiveSpeed = undefined;
     detachBoostRateChangeListener();
 
-    const savedActive = boostSavedActiveSpeed;
-    boostSavedActiveSpeed = undefined;
-    const mainRestoreTarget = savedActive !== undefined ? savedActive : activeSpeed;
-    syncMainWorld(mainRestoreTarget);
+    const fallbackPrevious =
+      typeof savedPreviousRate === 'number' && Number.isFinite(savedPreviousRate) && savedPreviousRate > 0
+        ? savedPreviousRate
+        : 1;
+    const mainRestoreTarget = activeSpeed !== null ? activeSpeed : (savedActive !== undefined ? savedActive : null);
+    syncMainWorld(mainRestoreTarget, mainRestoreTarget === null ? fallbackPrevious : null);
 
-    let lastRestoredRate = activeSpeed !== null ? activeSpeed : 1;
+    let lastRestoredRate = activeSpeed !== null ? activeSpeed : fallbackPrevious;
     let lastMedia = null;
     const restoreBatch = [];
     for (const m of boostedMediaSet) {
       const prevRate = boostedMediaRates.get(m);
-      const restoreTo = activeSpeed !== null ? activeSpeed : (typeof prevRate === 'number' && prevRate > 0 ? prevRate : 1);
+      const restoreTo =
+        activeSpeed !== null
+          ? activeSpeed
+          : typeof prevRate === 'number' && Number.isFinite(prevRate) && prevRate > 0
+            ? prevRate
+            : fallbackPrevious;
       lastRestoredRate = restoreTo;
       lastMedia = m;
       restoreBatch.push({ media: m, rate: restoreTo });
@@ -3618,7 +3968,7 @@
       boostPostReleaseTimer = setTimeout(() => {
         boostPostReleaseTimer = null;
         if (boostSessionId !== releasedSession || boostActive || siteExcluded) return;
-        syncMainWorld(mainRestoreTarget);
+        syncMainWorld(mainRestoreTarget, mainRestoreTarget === null ? fallbackPrevious : null);
         for (const item of restoreBatch) {
           const m = item.media;
           if (!m || !m.isConnected) continue;
@@ -3637,6 +3987,10 @@
     }
   }
 
+  function releaseHoldBoost(showOsd = true) {
+    endBoost(showOsd);
+  }
+
   function cancelOrReleaseHoldBoost() {
     if (boostTimer !== null) {
       clearTimeout(boostTimer);
@@ -3647,12 +4001,44 @@
     boostWasPlaying = false;
     clearPlaybackGuard();
     if (boostActive) {
-      releaseHoldBoost(false);
+      endBoost(false);
+    } else {
+      detachBoostRateChangeListener();
+      boostPreviousRate = null;
+      boostSavedActiveSpeed = undefined;
+    }
+  }
+
+  function forceDisableAndRestoreBoost(previousBoostSpeed) {
+    const wasActive = boostActive;
+    endBoost(false);
+    clearPlaybackGuard();
+    detachBoostRateChangeListener();
+    // Always sync MAIN world back to normal activeSpeed (clears any stale forcedSpeed in page-hook.js)
+    const targetRate = activeSpeed !== null ? activeSpeed : 1;
+    syncMainWorld(activeSpeed, activeSpeed === null ? 1 : null);
+    if (!wasActive && !siteExcluded) {
+      const staleRate = Number.isFinite(previousBoostSpeed) ? previousBoostSpeed : holdToBoost.speed;
+      for (const m of getTrackedMediaList(false)) {
+        if (!m || !m.isConnected) continue;
+        try {
+          if (
+            activeSpeed !== null
+              ? Math.abs((m.playbackRate || 1) - activeSpeed) > 0.01
+              : Math.abs((m.playbackRate || 1) - staleRate) <= 0.01 && Math.abs(staleRate - 1) > 0.01
+          ) {
+            m.defaultPlaybackRate = targetRate;
+            m.playbackRate = targetRate;
+          }
+        } catch (_) {}
+      }
     }
   }
 
   const onBoostPointerDown = (e) => {
-    if (siteExcluded || siteShortcutsDisabled || !holdToBoost.enabled) return;
+    if (selfTeardownIfOrphaned()) return;
+    if (!holdToBoost?.enabled) return;
+    if (siteExcluded || siteShortcutsDisabled) return;
     if (holdToBoost.triggerMode !== 'mouse' && holdToBoost.triggerMode !== 'both') return;
     if (e.button !== 0 || e.isPrimary === false) return;
     if (boostActive || boostTimer !== null) return;
@@ -3665,20 +4051,31 @@
     boostStartY = e.clientY;
     boostPointerId = e.pointerId;
     boostWasPlaying = !targetVideo.paused && !targetVideo.ended;
+    boostPreviousRate = captureNormalPreBoostRate(targetVideo);
+    boostSavedActiveSpeed = activeSpeed;
     boostTimer = setTimeout(() => {
+      boostTimer = null;
+      if (selfTeardownIfOrphaned() || !holdToBoost?.enabled) return;
       engageHoldBoost('mouse', targetVideo);
     }, holdToBoost.holdDelayMs);
   };
 
   const onBoostPointerMove = (e) => {
-    if (boostTimer === null || boostActive) return;
+    if (boostActive && boostSource === 'mouse') {
+      if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+        endBoost(true);
+      }
+      return;
+    }
+    if (boostTimer === null) return;
+    if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+      cancelOrReleaseHoldBoost();
+      return;
+    }
     if (boostPointerId !== null && e.pointerId !== boostPointerId) return;
     const dist = Math.hypot(e.clientX - boostStartX, e.clientY - boostStartY);
     if (dist > 10) {
-      clearTimeout(boostTimer);
-      boostTimer = null;
-      boostPointerId = null;
-      boostWasPlaying = false;
+      cancelOrReleaseHoldBoost();
     }
   };
 
@@ -3689,32 +4086,54 @@
       boostTimer = null;
       boostPointerId = null;
       boostWasPlaying = false;
+      boostPreviousRate = null;
+      boostSavedActiveSpeed = undefined;
     }
     if (boostActive && boostSource === 'mouse') {
-      e.preventDefault();
-      e.stopImmediatePropagation();
       installMouseReleaseSuppressor();
-      releaseHoldBoost(true);
+      endBoost(true);
+    }
+  };
+
+  const onBoostMouseUp = (e) => {
+    if (e.button !== 0 && !boostActive) return;
+    if (boostTimer !== null) {
+      clearTimeout(boostTimer);
+      boostTimer = null;
+      boostPointerId = null;
+      boostWasPlaying = false;
+      boostPreviousRate = null;
+      boostSavedActiveSpeed = undefined;
+    }
+    if (boostActive && boostSource === 'mouse') {
+      installMouseReleaseSuppressor();
+      endBoost(true);
     }
   };
 
   const onBoostPointerCancel = () => {
     if (boostActive && boostSource === 'mouse') {
-      releaseHoldBoost(false);
+      endBoost(false);
     } else if (boostTimer !== null) {
-      clearTimeout(boostTimer);
-      boostTimer = null;
-      boostPointerId = null;
-      boostWasPlaying = false;
+      cancelOrReleaseHoldBoost();
+    }
+  };
+
+  const onBoostInterrupt = () => {
+    if (boostActive || boostTimer !== null) {
+      cancelOrReleaseHoldBoost();
     }
   };
 
   const onBoostKeyDown = (e) => {
-    if (siteExcluded || siteShortcutsDisabled || !holdToBoost.enabled) return;
+    if (selfTeardownIfOrphaned()) return;
+    if (!holdToBoost?.enabled) return;
+    if (siteExcluded || siteShortcutsDisabled) return;
     if (holdToBoost.triggerMode !== 'key' && holdToBoost.triggerMode !== 'both') return;
     if (e.code !== holdToBoost.boostKey) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isInputFocusedForBoostKey(e)) return;
+    if (autoConflictGuardEnabled && !siteForceAllowShortcuts && isInteractiveWebAppContext()) return;
 
     const targetVideo = pickActiveMedia();
     if (!targetVideo || !isVideoElement(targetVideo)) return;
@@ -3727,19 +4146,26 @@
     }
 
     boostPendingKeyVideo = targetVideo;
+    boostPreviousRate = captureNormalPreBoostRate(targetVideo);
+    boostSavedActiveSpeed = activeSpeed;
     boostTimer = setTimeout(() => {
+      boostTimer = null;
       const v = boostPendingKeyVideo;
       boostPendingKeyVideo = null;
+      if (selfTeardownIfOrphaned() || !holdToBoost?.enabled) return;
       engageHoldBoost('key', v);
     }, holdToBoost.holdDelayMs);
   };
 
   const onBoostKeyPress = (e) => {
-    if (siteExcluded || siteShortcutsDisabled || !holdToBoost.enabled) return;
+    if (selfTeardownIfOrphaned()) return;
+    if (!holdToBoost?.enabled) return;
+    if (siteExcluded || siteShortcutsDisabled) return;
     if (holdToBoost.triggerMode !== 'key' && holdToBoost.triggerMode !== 'both') return;
     if (e.code !== holdToBoost.boostKey) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isInputFocusedForBoostKey(e)) return;
+    if (autoConflictGuardEnabled && !siteForceAllowShortcuts && isInteractiveWebAppContext()) return;
     if (!boostActive && boostTimer === null) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -3866,17 +4292,120 @@
     }
   }
 
-  const onKeyDownCapture = (e) => {
+  let lastHandledShortcutCode = null;
+
+  function persistAutoConflictForCurrentHost() {
+    const host = topTabHost || frameHost;
+    if (!host) return;
+    const currentObj = siteRules && typeof siteRules === 'object' ? siteRules : {};
+    const existing = currentObj[host] && typeof currentObj[host] === 'object' ? { ...currentObj[host] } : {};
+    if (existing.forceAllowShortcuts === true || existing.autoConflict === true) return;
+
+    existing.autoConflict = true;
+    siteRules = { ...currentObj, [host]: existing };
+    reconcileSiteRulesState();
+
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
+      try {
+        chrome.storage.sync.get(SITE_RULES_KEY, (data) => {
+          if (chrome.runtime && chrome.runtime.lastError) return;
+          const allRules =
+            data && data[SITE_RULES_KEY] && typeof data[SITE_RULES_KEY] === 'object'
+              ? { ...data[SITE_RULES_KEY] }
+              : {};
+          const hostRule =
+            allRules[host] && typeof allRules[host] === 'object' ? { ...allRules[host] } : {};
+          if (hostRule.forceAllowShortcuts === true) return;
+          hostRule.autoConflict = true;
+          allRules[host] = hostRule;
+          chrome.storage.sync.set({ [SITE_RULES_KEY]: allRules });
+        });
+      } catch (_) {}
+    }
+  }
+
+  async function saveManualBookmarkFromShortcut(video) {
+    if (!video || typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return;
+    const time = Math.max(0, Math.floor(video.currentTime || 0));
+    const resolvedUrl = await resolveTopTabUrlFast(45);
+    const urlKey = normalizeVideoUrl(resolvedUrl || window.location.href);
+    if (!urlKey) return;
+
+    try {
+      chrome.storage.local.get(VIDEO_BOOKMARKS_KEY, (data) => {
+        if (chrome.runtime && chrome.runtime.lastError) return;
+        const map =
+          data && data[VIDEO_BOOKMARKS_KEY] && typeof data[VIDEO_BOOKMARKS_KEY] === 'object' && !Array.isArray(data[VIDEO_BOOKMARKS_KEY])
+            ? { ...data[VIDEO_BOOKMARKS_KEY] }
+            : {};
+        const list = Array.isArray(map[urlKey]) ? [...map[urlKey]] : [];
+        let id = Date.now().toString(36);
+        if (list.some((item) => item && item.id === id)) {
+          id = `${id}_${Math.random().toString(36).slice(2, 5)}`;
+        }
+        const label = formatTimestamp(time);
+        list.push({
+          id,
+          time,
+          label,
+          note: '',
+          createdAt: Date.now()
+        });
+        list.sort((a, b) => (a.time || 0) - (b.time || 0));
+        map[urlKey] = list;
+        chrome.storage.local.set({ [VIDEO_BOOKMARKS_KEY]: map }, () => {
+          if (chrome.runtime && chrome.runtime.lastError) return;
+          SmartOSD.showNotice(`🔖 تم حفظ ${label}`, {
+            media: video,
+            duration: 1800
+          });
+        });
+      });
+    } catch (_) {}
+  }
+
+  const onShortcutKeyDown = (e) => {
+    lastHandledShortcutCode = null;
     if (siteExcluded || siteShortcutsDisabled) return;
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
       return;
     }
+
+    // Manual Bookmark Shortcut: Alt + B
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyB') {
+      if (isTypingInTextField(e)) return;
+      if (autoConflictGuardEnabled && !siteForceAllowShortcuts && isInteractiveWebAppContext()) return;
+      if (e.repeat || e.defaultPrevented) return;
+      const active = pickActiveMedia();
+      const video = active && isVideoElement(active) ? active : null;
+      if (!video) return;
+      e.preventDefault();
+      lastHandledShortcutCode = e.code;
+      saveManualBookmarkFromShortcut(video);
+      return;
+    }
+
     if (!isMatchingShortcutEvent(e)) return;
     if (isTypingInTextField(e)) return;
+
+    // Layer B: Interactive Web-App Heuristics (transient, never persisted)
+    if (autoConflictGuardEnabled && !siteForceAllowShortcuts && isInteractiveWebAppContext()) {
+      return;
+    }
+
+    // Layer C: Live e.defaultPrevented Conflict Detection (runs in bubble phase after page listeners)
+    if (autoConflictGuardEnabled && !siteForceAllowShortcuts && e.isTrusted && e.defaultPrevented) {
+      persistAutoConflictForCurrentHost();
+      SmartOSD.showNotice('تم اكتشاف تعارض اختصارات — تم استثناء الاختصارات تلقائياً لهذا الموقع', {
+        duration: 2800
+      });
+      return;
+    }
 
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+    lastHandledShortcutCode = e.code;
 
     if (e.code === 'BracketRight') {
       const base = activeSpeed !== null ? activeSpeed : getCurrentRate();
@@ -3900,13 +4429,16 @@
     }
   };
 
-  const onKeySuppressCapture = (e) => {
+  const onKeySuppressBubble = (e) => {
     if (siteExcluded || siteShortcutsDisabled) return;
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
       return;
     }
-    if (!isMatchingShortcutEvent(e)) return;
+    if (!lastHandledShortcutCode || e.code !== lastHandledShortcutCode) return;
     if (isTypingInTextField(e)) return;
+    if (e.type === 'keyup') {
+      lastHandledShortcutCode = null;
+    }
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
@@ -3935,6 +4467,44 @@
     } catch (_) {}
   }
 
+  function mountHoldToBoostListeners() {
+    if (isBoostMounted) return;
+    isBoostMounted = true;
+    window.addEventListener('pointerdown', onBoostPointerDown, { capture: true });
+    window.addEventListener('pointermove', onBoostPointerMove, { capture: true });
+    window.addEventListener('pointerup', onBoostPointerUp, { capture: true });
+    window.addEventListener('pointercancel', onBoostPointerCancel, { capture: true });
+    window.addEventListener('mouseup', onBoostMouseUp, { capture: true });
+    window.addEventListener('contextmenu', onBoostInterrupt, { capture: true });
+    window.addEventListener('dragstart', onBoostInterrupt, { capture: true });
+    window.addEventListener('keydown', onBoostKeyDown, { capture: true });
+    window.addEventListener('keypress', onBoostKeyPress, { capture: true });
+    window.addEventListener('keyup', onBoostKeyUp, { capture: true });
+  }
+
+  function unmountHoldToBoostListeners() {
+    if (!isBoostMounted) return;
+    isBoostMounted = false;
+    window.removeEventListener('pointerdown', onBoostPointerDown, { capture: true });
+    window.removeEventListener('pointermove', onBoostPointerMove, { capture: true });
+    window.removeEventListener('pointerup', onBoostPointerUp, { capture: true });
+    window.removeEventListener('pointercancel', onBoostPointerCancel, { capture: true });
+    window.removeEventListener('mouseup', onBoostMouseUp, { capture: true });
+    window.removeEventListener('contextmenu', onBoostInterrupt, { capture: true });
+    window.removeEventListener('dragstart', onBoostInterrupt, { capture: true });
+    window.removeEventListener('keydown', onBoostKeyDown, { capture: true });
+    window.removeEventListener('keypress', onBoostKeyPress, { capture: true });
+    window.removeEventListener('keyup', onBoostKeyUp, { capture: true });
+  }
+
+  function reconcileHoldToBoostListeners() {
+    if (isMounted && !siteExcluded && !siteShortcutsDisabled && holdToBoost?.enabled === true) {
+      mountHoldToBoostListeners();
+    } else {
+      unmountHoldToBoostListeners();
+    }
+  }
+
   function mountFeatures() {
     if (isMounted || siteExcluded) return;
     isMounted = true;
@@ -3954,20 +4524,16 @@
     });
     mountYouTubeChannelWatcher();
     window.addEventListener('wheel', onWheelCapture, { capture: true, passive: false });
-    window.addEventListener('pointerdown', onBoostPointerDown, { capture: true });
-    window.addEventListener('pointermove', onBoostPointerMove, { capture: true });
-    window.addEventListener('pointerup', onBoostPointerUp, { capture: true });
-    window.addEventListener('pointercancel', onBoostPointerCancel, { capture: true });
-    window.addEventListener('keydown', onBoostKeyDown, { capture: true });
-    window.addEventListener('keypress', onBoostKeyPress, { capture: true });
-    window.addEventListener('keyup', onBoostKeyUp, { capture: true });
+    reconcileHoldToBoostListeners();
     window.addEventListener('keydown', onModifierKeyDown, { capture: true });
     window.addEventListener('keyup', onModifierKeyUp, { capture: true });
-    window.addEventListener('blur', resetModifierState);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('keydown', onKeyDownCapture, { capture: true });
-    window.addEventListener('keypress', onKeySuppressCapture, { capture: true });
-    window.addEventListener('keyup', onKeySuppressCapture, { capture: true });
+    window.addEventListener('blur', resetModifierState, { capture: true });
+    window.addEventListener('visibilitychange', onVisibilityChange, { capture: true });
+    document.addEventListener('visibilitychange', onVisibilityChange, { capture: true });
+    window.addEventListener('keydown', onShortcutKeyDown, false);
+    window.addEventListener('keypress', onKeySuppressBubble, false);
+    window.addEventListener('keyup', onKeySuppressBubble, false);
+    getTrackedMediaList(true);
     updateInPlayerRemaining(true);
     CornerIndicator.update(true);
     requestInitFrame();
@@ -4016,28 +4582,26 @@
       window.removeEventListener(evtName, onMediaLifecycleCapture, true);
     });
     window.removeEventListener('wheel', onWheelCapture, { capture: true });
-    window.removeEventListener('pointerdown', onBoostPointerDown, { capture: true });
-    window.removeEventListener('pointermove', onBoostPointerMove, { capture: true });
-    window.removeEventListener('pointerup', onBoostPointerUp, { capture: true });
-    window.removeEventListener('pointercancel', onBoostPointerCancel, { capture: true });
-    window.removeEventListener('keydown', onBoostKeyDown, { capture: true });
-    window.removeEventListener('keypress', onBoostKeyPress, { capture: true });
-    window.removeEventListener('keyup', onBoostKeyUp, { capture: true });
+    unmountHoldToBoostListeners();
     window.removeEventListener('keydown', onModifierKeyDown, { capture: true });
     window.removeEventListener('keyup', onModifierKeyUp, { capture: true });
-    window.removeEventListener('blur', resetModifierState);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    window.removeEventListener('keydown', onKeyDownCapture, { capture: true });
-    window.removeEventListener('keypress', onKeySuppressCapture, { capture: true });
-    window.removeEventListener('keyup', onKeySuppressCapture, { capture: true });
+    window.removeEventListener('blur', resetModifierState, { capture: true });
+    window.removeEventListener('visibilitychange', onVisibilityChange, { capture: true });
+    document.removeEventListener('visibilitychange', onVisibilityChange, { capture: true });
+    window.removeEventListener('keydown', onShortcutKeyDown, false);
+    window.removeEventListener('keypress', onKeySuppressBubble, false);
+    window.removeEventListener('keyup', onKeySuppressBubble, false);
   }
 
   function reconcileSiteRulesState() {
-    const { excluded, disableShortcuts } = evaluateSiteRules();
+    if (!hasBootstrappedStorage) return;
+    const wasExcluded = siteExcluded;
+    const { excluded, disableShortcuts, forceAllowShortcuts } = evaluateSiteRules();
     siteExcluded = excluded;
     siteShortcutsDisabled = disableShortcuts;
-    if (siteShortcutsDisabled) {
-      cancelOrReleaseHoldBoost();
+    siteForceAllowShortcuts = Boolean(forceAllowShortcuts);
+    if (siteExcluded || siteShortcutsDisabled) {
+      forceDisableAndRestoreBoost(holdToBoost && holdToBoost.speed);
     }
     if (siteExcluded) {
       if (activeSpeed !== null) {
@@ -4045,34 +4609,120 @@
       }
       unmountFeatures();
     } else {
+      if (wasExcluded) {
+        ytLastAppliedKey = null;
+      }
       mountFeatures();
+      reconcileHoldToBoostListeners();
     }
   }
 
+  const onRuntimeMessage = (msg, _sender, sendResponse) => {
+    if (!msg || !msg.type) return;
+    if (msg.type === 'APPLY_TAB_SPEED') {
+      if (siteExcluded) {
+        sendResponse({ activeSpeed: null, videoCount: 0, currentRate: 1, excluded: true });
+        return;
+      }
+      sendResponse(setSpeed(msg.speed, Boolean(msg.silent), { opId: msg.opId }));
+    } else if (msg.type === 'APPLY_TAB_RESET') {
+      sendResponse(resetSpeed(Boolean(msg.silent), { opId: msg.opId }));
+    } else if (msg.type === 'GET_FRAME_VIDEO_TIME') {
+      sendResponse(siteExcluded ? { hasVideo: false } : getVideoTimeInfo());
+    } else if (msg.type === 'TVS_GET_VIDEO_TIME') {
+      if (siteExcluded) {
+        if (window === window.top) {
+          sendResponse({ ok: false, hasVideo: false });
+        }
+        return;
+      }
+      const active = pickActiveMedia(getTrackedMediaList(true));
+      const video = active && isVideoElement(active) ? active : null;
+      if (video) {
+        const currentTime = Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
+        const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+        sendResponse({
+          ok: true,
+          time: currentTime,
+          duration,
+          hasVideo: true
+        });
+        return;
+      }
+      if (window === window.top) {
+        setTimeout(() => {
+          sendResponse({ ok: false, hasVideo: false });
+        }, 60);
+        return true;
+      }
+    } else if (msg.type === 'TVS_HOLD_TO_BOOST_UPDATED') {
+      const prevSpeed = holdToBoost && holdToBoost.speed;
+      holdToBoost = sanitizeHoldToBoost(msg.holdToBoost);
+      if (!holdToBoost.enabled) {
+        forceDisableAndRestoreBoost(prevSpeed);
+      }
+      reconcileHoldToBoostListeners();
+    } else if (msg.type === 'TVS_SEEK_TO_TIME') {
+      if (siteExcluded) {
+        if (window === window.top) {
+          sendResponse({ ok: false });
+        }
+        return;
+      }
+      const reqTime = Number(msg.time);
+      if (!Number.isFinite(reqTime) || reqTime < 0) {
+        if (window === window.top) {
+          sendResponse({ ok: false });
+        }
+        return;
+      }
+      const active = pickActiveMedia(getTrackedMediaList(true));
+      const video = active && isVideoElement(active) ? active : null;
+      if (video) {
+        const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : reqTime;
+        const clampedTime = Math.max(0, Math.min(reqTime, maxDur));
+        try {
+          video.currentTime = clampedTime;
+        } catch (_) {}
+        markMediaInteracted(video);
+        updateInPlayerRemaining(true);
+        CornerIndicator.update(true);
+        SmartOSD.showNotice(`🔖 ${formatTimestamp(clampedTime)}`, {
+          media: video,
+          duration: 1600
+        });
+        sendResponse({ ok: true, time: clampedTime });
+        return;
+      }
+      if (window === window.top) {
+        setTimeout(() => {
+          sendResponse({ ok: false });
+        }, 60);
+        return true;
+      }
+    }
+  };
+
   window.__tabVideoSpeedCleanup = () => {
     unmountFeatures();
+    unmountHoldToBoostListeners();
+    try {
+      document.removeEventListener(TEARDOWN_EVENT, onTeardownOldController);
+    } catch (_) {}
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       try {
         chrome.storage.onChanged.removeListener(onStorageChanged);
       } catch (_) {}
     }
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+      try {
+        chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      } catch (_) {}
+    }
   };
 
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
-    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-      if (!msg || !msg.type) return;
-      if (msg.type === 'APPLY_TAB_SPEED') {
-        if (siteExcluded) {
-          sendResponse({ activeSpeed: null, videoCount: 0, currentRate: 1, excluded: true });
-          return;
-        }
-        sendResponse(setSpeed(msg.speed, Boolean(msg.silent), { opId: msg.opId }));
-      } else if (msg.type === 'APPLY_TAB_RESET') {
-        sendResponse(resetSpeed(Boolean(msg.silent), { opId: msg.opId }));
-      } else if (msg.type === 'GET_FRAME_VIDEO_TIME') {
-        sendResponse(siteExcluded ? { hasVideo: false } : getVideoTimeInfo());
-      }
-    });
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
   }
 
   window.__tabVideoSpeedController = {
@@ -4088,8 +4738,9 @@
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync) {
       try {
         chrome.storage.sync.get(
-          [UI_SETTINGS_KEY, HOLD_TO_BOOST_KEY, SITE_RULES_KEY],
+          [UI_SETTINGS_KEY, HOLD_TO_BOOST_KEY, SITE_RULES_KEY, AUTO_CONFLICT_GUARD_KEY],
           (data) => {
+            hasBootstrappedStorage = true;
             if (chrome.runtime && chrome.runtime.lastError) {
               reconcileSiteRulesState();
               return;
@@ -4103,12 +4754,17 @@
               data && data[SITE_RULES_KEY] && typeof data[SITE_RULES_KEY] === 'object'
                 ? data[SITE_RULES_KEY]
                 : {};
+            autoConflictGuardEnabled =
+              data && typeof data[AUTO_CONFLICT_GUARD_KEY] === 'boolean'
+                ? data[AUTO_CONFLICT_GUARD_KEY]
+                : true;
             reconcileSiteRulesState();
           }
         );
         return;
       } catch (_) {}
     }
+    hasBootstrappedStorage = true;
     reconcileSiteRulesState();
   }
 

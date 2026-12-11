@@ -1,7 +1,16 @@
 const mainViewEl = document.getElementById('mainView');
 const settingsViewEl = document.getElementById('settingsView');
+const bookmarksViewEl = document.getElementById('bookmarksView');
 const openSettingsBtn = document.getElementById('openSettingsBtn');
 const closeSettingsBtn = document.getElementById('closeSettingsBtn');
+const bookmarksViewBtn = document.getElementById('bookmarksViewBtn');
+const bookmarksCountBadge = document.getElementById('bookmarksCountBadge');
+const bookmarksBackBtn = document.getElementById('bookmarksBackBtn');
+const bookmarkCurrentTimeEl = document.getElementById('bookmarkCurrentTime');
+const bookmarkNoteInput = document.getElementById('bookmarkNoteInput');
+const saveBookmarkBtn = document.getElementById('saveBookmarkBtn');
+const bookmarksListEl = document.getElementById('bookmarksList');
+const bookmarksEmptyStateEl = document.getElementById('bookmarksEmptyState');
 const openControlRoomBtn = document.getElementById('openControlRoomBtn');
 const openControlRoomSettingsBtn = document.getElementById('openControlRoomSettingsBtn');
 const mainSpeedPanelEl = document.getElementById('mainSpeedPanel');
@@ -69,6 +78,9 @@ const boostTriggerBtns = document.querySelectorAll('#boostTriggerGroup .pos-btn'
 const boostKeyRow = document.getElementById('boostKeyRow');
 const optBoostKey = document.getElementById('optBoostKey');
 
+const autoConflictGuardToggle = document.getElementById('autoConflictGuardToggle');
+const autoConflictBanner = document.getElementById('autoConflictBanner');
+const forceAllowShortcutsBtn = document.getElementById('forceAllowShortcutsBtn');
 const siteRulesCurrentHostEl = document.getElementById('siteRulesCurrentHost');
 const siteRulePrimaryRow = document.getElementById('siteRulePrimaryRow');
 const siteRulePrimaryLabel = document.getElementById('siteRulePrimaryLabel');
@@ -89,9 +101,17 @@ const UI_SETTINGS_KEY = 'tvsUiSettings';
 const UI_LAYOUT_KEY = 'uiLayout';
 const HOLD_TO_BOOST_KEY = 'holdToBoost';
 const SITE_RULES_KEY = 'siteRules';
+const AUTO_CONFLICT_GUARD_KEY = 'autoConflictGuardEnabled';
 const SITE_DEFAULTS_KEY = 'siteDefaults';
+const VIDEO_BOOKMARKS_KEY = 'videoBookmarks';
 const YT_CHANNELS_KEY = 'ytChannelSpeeds';
 const MAX_IMPORT_BYTES = 512 * 1024;
+const MAX_BOOKMARK_NOTE_LEN = 120;
+const BUILTIN_CONFLICT_HOSTS = new Set([
+  'figma.com', 'canva.com', 'miro.com', 'photopea.com',
+  'docs.google.com', 'sheets.google.com', 'slides.google.com',
+  'notion.so', 'vscode.dev', 'github.dev', 'codepen.io'
+]);
 const MAX_UI_LABEL_LEN = 60;
 const VALID_OSD_POSITIONS = new Set(['top-right', 'top-left', 'center', 'bottom-center']);
 const VALID_CORNER_POSITIONS = new Set(['top-right', 'top-left', 'bottom-right', 'bottom-left']);
@@ -188,6 +208,10 @@ let uiLayout = {
 };
 let holdToBoost = { ...DEFAULT_HOLD_TO_BOOST };
 let siteRules = {};
+let autoConflictGuardEnabled = true;
+let allVideoBookmarks = {};
+let currentBookmarkVideoTime = null;
+let hasActiveBookmarkVideo = false;
 let pendingUpdateVersion = null;
 let pendingUpdateUrl = null;
 let backupStatusTimer = null;
@@ -207,16 +231,68 @@ function renderUpdateBanner(hasUpdate, latestVersion, downloadUrl) {
 
 function openSettingsView() {
   mainViewEl.classList.add('hidden');
+  bookmarksViewEl.classList.add('hidden');
   settingsViewEl.classList.remove('hidden');
 }
 
 function closeSettingsView() {
   settingsViewEl.classList.add('hidden');
+  bookmarksViewEl.classList.add('hidden');
   mainViewEl.classList.remove('hidden');
 }
 
 function isSettingsOpen() {
   return !settingsViewEl.classList.contains('hidden');
+}
+
+function isBookmarksOpen() {
+  return Boolean(bookmarksViewEl && !bookmarksViewEl.classList.contains('hidden'));
+}
+
+async function openBookmarksView() {
+  mainViewEl.classList.add('hidden');
+  settingsViewEl.classList.add('hidden');
+  bookmarksViewEl.classList.remove('hidden');
+  renderBookmarksList();
+  await queryActiveTabVideoTime();
+}
+
+function closeBookmarksView() {
+  bookmarksViewEl.classList.add('hidden');
+  settingsViewEl.classList.add('hidden');
+  mainViewEl.classList.remove('hidden');
+}
+
+function isBuiltinConflictHost(host) {
+  if (!host || typeof host !== 'string') return false;
+  if (BUILTIN_CONFLICT_HOSTS.has(host)) return true;
+  for (const entry of BUILTIN_CONFLICT_HOSTS) {
+    if (host.endsWith(`.${entry}`)) return true;
+  }
+  return false;
+}
+
+function normalizeVideoUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname.includes('youtube.com') && u.pathname === '/watch') {
+      const v = u.searchParams.get('v');
+      return v ? `https://www.youtube.com/watch?v=${v}` : `${u.origin}${u.pathname}`;
+    }
+    return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
+  } catch (_) {
+    return rawUrl || '';
+  }
+}
+
+function formatTimestamp(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(r).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 function isTextInputFocused(target) {
@@ -557,6 +633,18 @@ async function pollVideoTimeInfo() {
     if (info) {
       cachedTimeInfo = info;
       renderTimeRemainingCard(currentSpeed);
+      if (
+        isBookmarksOpen() &&
+        document.activeElement !== bookmarkNoteInput &&
+        !(bookmarkNoteInput && bookmarkNoteInput.value.trim())
+      ) {
+        if (info.hasVideo && Number.isFinite(info.currentTime)) {
+          hasActiveBookmarkVideo = true;
+          currentBookmarkVideoTime = Math.max(0, Math.floor(info.currentTime));
+          bookmarkCurrentTimeEl.textContent = formatTimestamp(currentBookmarkVideoTime);
+          saveBookmarkBtn.disabled = false;
+        }
+      }
     }
   } catch (_) {}
 }
@@ -707,11 +795,15 @@ function applyUiLayout(layout) {
 
 async function loadPopupUiSettings() {
   try {
-    const data = await chrome.storage.sync.get([
-      UI_SETTINGS_KEY,
-      UI_LAYOUT_KEY,
-      HOLD_TO_BOOST_KEY,
-      SITE_RULES_KEY
+    const [data, localData] = await Promise.all([
+      chrome.storage.sync.get([
+        UI_SETTINGS_KEY,
+        UI_LAYOUT_KEY,
+        HOLD_TO_BOOST_KEY,
+        SITE_RULES_KEY,
+        AUTO_CONFLICT_GUARD_KEY
+      ]),
+      chrome.storage.local.get(VIDEO_BOOKMARKS_KEY)
     ]);
     if (data && data[UI_SETTINGS_KEY] && typeof data[UI_SETTINGS_KEY] === 'object') {
       uiSettings = { ...DEFAULT_UI_SETTINGS, ...data[UI_SETTINGS_KEY] };
@@ -719,10 +811,16 @@ async function loadPopupUiSettings() {
     uiLayout = sanitizeUiLayout(data && data[UI_LAYOUT_KEY]);
     holdToBoost = sanitizeHoldToBoost(data && data[HOLD_TO_BOOST_KEY]);
     siteRules = sanitizeSiteRulesMap(data && data[SITE_RULES_KEY]);
+    autoConflictGuardEnabled =
+      data && typeof data[AUTO_CONFLICT_GUARD_KEY] === 'boolean'
+        ? data[AUTO_CONFLICT_GUARD_KEY]
+        : true;
+    allVideoBookmarks = sanitizeVideoBookmarksMap(localData && localData[VIDEO_BOOKMARKS_KEY]);
   } catch (_) {}
   renderUiSettings();
   renderHoldToBoostSettings();
   renderSiteRulesUI();
+  updateBookmarksCountBadge();
   applyUiLayout(uiLayout);
 }
 
@@ -795,11 +893,229 @@ function sanitizeSiteRulesMap(raw) {
     const entry = {};
     if (v.disabled === true) entry.disabled = true;
     if (v.disableShortcuts === true) entry.disableShortcuts = true;
+    if (v.autoConflict === true) entry.autoConflict = true;
+    if (v.forceAllowShortcuts === true) entry.forceAllowShortcuts = true;
     if (Object.keys(entry).length > 0) {
       clean[host] = entry;
     }
   }
   return clean;
+}
+
+function sanitizeVideoBookmarksMap(raw) {
+  const clean = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
+  for (const [k, list] of Object.entries(raw)) {
+    if (FORBIDDEN_KEYS.has(k) || typeof k !== 'string' || !k.trim()) continue;
+    const urlKey = normalizeVideoUrl(k.trim());
+    if (!urlKey || FORBIDDEN_KEYS.has(urlKey) || !Array.isArray(list)) continue;
+    const items = Array.isArray(clean[urlKey]) ? clean[urlKey] : [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const timeNum = Number(item.time);
+      if (!Number.isFinite(timeNum) || timeNum < 0) continue;
+      const time = Math.floor(timeNum);
+      const id =
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim().slice(0, 64)
+          : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const note = typeof item.note === 'string' ? item.note.trim().slice(0, MAX_BOOKMARK_NOTE_LEN) : '';
+      const label =
+        typeof item.label === 'string' && item.label.trim()
+          ? item.label.trim().slice(0, 32)
+          : formatTimestamp(time);
+      const createdNum = Number(item.createdAt);
+      const createdAt = Number.isFinite(createdNum) && createdNum >= 0 ? Math.floor(createdNum) : Date.now();
+      items.push({ id, time, label, note, createdAt });
+    }
+    if (items.length > 0) {
+      items.sort((a, b) => a.time - b.time);
+      clean[urlKey] = items;
+    }
+  }
+  return clean;
+}
+
+function getCurrentNormalizedVideoUrl() {
+  if (!currentTabUrl || isInternalBrowserUrl(currentTabUrl)) return '';
+  return normalizeVideoUrl(currentTabUrl);
+}
+
+function updateBookmarksCountBadge() {
+  if (!bookmarksCountBadge) return;
+  const urlKey = getCurrentNormalizedVideoUrl();
+  const count = urlKey && Array.isArray(allVideoBookmarks[urlKey]) ? allVideoBookmarks[urlKey].length : 0;
+  if (count > 0) {
+    bookmarksCountBadge.textContent = String(count);
+    bookmarksCountBadge.classList.remove('hidden');
+  } else {
+    bookmarksCountBadge.textContent = '0';
+    bookmarksCountBadge.classList.add('hidden');
+  }
+}
+
+async function queryActiveTabVideoTime() {
+  if (!currentTabId || isInternalBrowserUrl(currentTabUrl)) {
+    hasActiveBookmarkVideo = false;
+    currentBookmarkVideoTime = null;
+    if (bookmarkCurrentTimeEl) bookmarkCurrentTimeEl.textContent = '--:--';
+    if (saveBookmarkBtn) saveBookmarkBtn.disabled = true;
+    return null;
+  }
+
+  try {
+    const res = await chrome.tabs.sendMessage(currentTabId, { type: 'TVS_GET_VIDEO_TIME' });
+    if (res && res.ok && res.hasVideo && Number.isFinite(res.time)) {
+      hasActiveBookmarkVideo = true;
+      currentBookmarkVideoTime = Math.max(0, Math.floor(res.time));
+      bookmarkCurrentTimeEl.textContent = formatTimestamp(currentBookmarkVideoTime);
+      saveBookmarkBtn.disabled = false;
+      return res;
+    }
+  } catch (_) {}
+
+  if (cachedTimeInfo && cachedTimeInfo.hasVideo && Number.isFinite(cachedTimeInfo.currentTime)) {
+    hasActiveBookmarkVideo = true;
+    currentBookmarkVideoTime = Math.max(0, Math.floor(cachedTimeInfo.currentTime));
+    bookmarkCurrentTimeEl.textContent = formatTimestamp(currentBookmarkVideoTime);
+    saveBookmarkBtn.disabled = false;
+    return {
+      ok: true,
+      hasVideo: true,
+      time: cachedTimeInfo.currentTime,
+      duration: cachedTimeInfo.duration
+    };
+  }
+
+  hasActiveBookmarkVideo = false;
+  currentBookmarkVideoTime = null;
+  bookmarkCurrentTimeEl.textContent = '--:--';
+  saveBookmarkBtn.disabled = true;
+  return null;
+}
+
+function renderBookmarksList() {
+  if (!bookmarksListEl || !bookmarksEmptyStateEl) return;
+  const urlKey = getCurrentNormalizedVideoUrl();
+  const list =
+    urlKey && Array.isArray(allVideoBookmarks[urlKey])
+      ? [...allVideoBookmarks[urlKey]].sort((a, b) => a.time - b.time)
+      : [];
+
+  bookmarksListEl.innerHTML = '';
+  if (list.length === 0) {
+    bookmarksListEl.classList.add('hidden');
+    bookmarksEmptyStateEl.classList.remove('hidden');
+    return;
+  }
+
+  bookmarksEmptyStateEl.classList.add('hidden');
+  bookmarksListEl.classList.remove('hidden');
+
+  for (const item of list) {
+    const row = document.createElement('div');
+    row.className = 'bookmark-item';
+
+    const jumpBtn = document.createElement('button');
+    jumpBtn.className = 'bookmark-jump-pill';
+    jumpBtn.type = 'button';
+    jumpBtn.dataset.time = String(item.time);
+    jumpBtn.textContent = item.label || formatTimestamp(item.time);
+    jumpBtn.addEventListener('click', () => handleJumpToBookmark(item.time));
+
+    const noteSpan = document.createElement('span');
+    noteSpan.className = 'bookmark-note-text';
+    if (item.note) {
+      noteSpan.textContent = item.note;
+    } else {
+      noteSpan.textContent = 'بدون ملاحظة';
+      noteSpan.classList.add('is-empty');
+    }
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'bookmark-del-btn';
+    delBtn.type = 'button';
+    delBtn.title = 'حذف';
+    delBtn.textContent = '×';
+    delBtn.addEventListener('click', () => handleDeleteBookmark(item.id));
+
+    row.appendChild(jumpBtn);
+    row.appendChild(noteSpan);
+    row.appendChild(delBtn);
+    bookmarksListEl.appendChild(row);
+  }
+}
+
+async function handleSaveBookmarkFromPopup() {
+  const urlKey = getCurrentNormalizedVideoUrl();
+  if (!urlKey) return;
+
+  if (!hasActiveBookmarkVideo || currentBookmarkVideoTime === null) {
+    const live = await queryActiveTabVideoTime();
+    if (!live || !live.hasVideo) return;
+  }
+
+  const time = Math.max(0, Math.floor(currentBookmarkVideoTime || 0));
+  const note = ((bookmarkNoteInput && bookmarkNoteInput.value) || '').trim().slice(0, MAX_BOOKMARK_NOTE_LEN);
+
+  try {
+    const stored = await chrome.storage.local.get(VIDEO_BOOKMARKS_KEY);
+    const map = sanitizeVideoBookmarksMap(stored && stored[VIDEO_BOOKMARKS_KEY]);
+    const list = Array.isArray(map[urlKey]) ? [...map[urlKey]] : [];
+    let id = Date.now().toString(36);
+    if (list.some((b) => b.id === id)) {
+      id = `${id}_${Math.random().toString(36).slice(2, 5)}`;
+    }
+    list.push({
+      id,
+      time,
+      label: formatTimestamp(time),
+      note,
+      createdAt: Date.now()
+    });
+    list.sort((a, b) => a.time - b.time);
+    map[urlKey] = list;
+    allVideoBookmarks = map;
+    await chrome.storage.local.set({ [VIDEO_BOOKMARKS_KEY]: map });
+    if (bookmarkNoteInput) bookmarkNoteInput.value = '';
+    updateBookmarksCountBadge();
+    renderBookmarksList();
+    queryActiveTabVideoTime();
+  } catch (_) {}
+}
+
+async function handleJumpToBookmark(time) {
+  if (!currentTabId || !Number.isFinite(time) || time < 0) return;
+  const targetSec = Math.max(0, Math.floor(time));
+  currentBookmarkVideoTime = targetSec;
+  if (bookmarkCurrentTimeEl) {
+    bookmarkCurrentTimeEl.textContent = formatTimestamp(targetSec);
+  }
+  try {
+    await chrome.tabs.sendMessage(currentTabId, {
+      type: 'TVS_SEEK_TO_TIME',
+      time: targetSec
+    });
+  } catch (_) {}
+}
+
+async function handleDeleteBookmark(bookmarkId) {
+  const urlKey = getCurrentNormalizedVideoUrl();
+  if (!urlKey || !bookmarkId) return;
+  try {
+    const stored = await chrome.storage.local.get(VIDEO_BOOKMARKS_KEY);
+    const map = sanitizeVideoBookmarksMap(stored && stored[VIDEO_BOOKMARKS_KEY]);
+    const list = Array.isArray(map[urlKey]) ? map[urlKey].filter((item) => item.id !== bookmarkId) : [];
+    if (list.length > 0) {
+      map[urlKey] = list;
+    } else {
+      delete map[urlKey];
+    }
+    allVideoBookmarks = map;
+    await chrome.storage.local.set({ [VIDEO_BOOKMARKS_KEY]: map });
+    updateBookmarksCountBadge();
+    renderBookmarksList();
+  } catch (_) {}
 }
 
 function renderHoldToBoostSettings() {
@@ -835,9 +1151,18 @@ async function saveHoldToBoost(partial) {
   try {
     await chrome.storage.sync.set({ [HOLD_TO_BOOST_KEY]: holdToBoost });
   } catch (_) {}
+  if (currentTabId && !isInternalBrowserUrl(currentTabUrl)) {
+    chrome.tabs.sendMessage(currentTabId, {
+      type: 'TVS_HOLD_TO_BOOST_UPDATED',
+      holdToBoost
+    }).catch(() => {});
+  }
 }
 
 function renderSiteRulesUI() {
+  if (autoConflictGuardToggle) {
+    autoConflictGuardToggle.checked = Boolean(autoConflictGuardEnabled);
+  }
   siteRulePrimaryLabel.textContent = 'تعطيل الإضافة في هذا الموقع';
 
   const host = currentHost || normalizeHostName(currentTabUrl);
@@ -852,6 +1177,7 @@ function renderSiteRulesUI() {
     optSiteRuleNoShortcuts.disabled = true;
     siteRulePrimaryRow.classList.add('is-disabled');
     siteRuleShortcutsRow.classList.add('is-disabled');
+    if (autoConflictBanner) autoConflictBanner.classList.add('hidden');
   } else {
     siteRulesCurrentHostEl.textContent = host;
     siteRulesCurrentHostEl.classList.remove('internal');
@@ -862,6 +1188,13 @@ function renderSiteRulesUI() {
     siteRuleShortcutsRow.classList.remove('is-disabled');
     optSiteRulePrimary.checked = Boolean(rule.disabled);
     optSiteRuleNoShortcuts.checked = Boolean(rule.disableShortcuts);
+
+    const isAutoExcluded =
+      rule.forceAllowShortcuts !== true &&
+      (rule.autoConflict === true || (autoConflictGuardEnabled && isBuiltinConflictHost(host)));
+    if (autoConflictBanner) {
+      autoConflictBanner.classList.toggle('hidden', !isAutoExcluded);
+    }
   }
 
   const entries = Object.entries(siteRules || {}).sort((a, b) => a[0].localeCompare(b[0]));
@@ -902,6 +1235,18 @@ function renderSiteRulesUI() {
       t.textContent = 'بلا اختصارات';
       tags.appendChild(t);
     }
+    if (rule.autoConflict && !rule.forceAllowShortcuts) {
+      const t = document.createElement('span');
+      t.className = 'rule-tag auto';
+      t.textContent = '(تلقائي)';
+      tags.appendChild(t);
+    }
+    if (rule.forceAllowShortcuts) {
+      const t = document.createElement('span');
+      t.className = 'rule-tag force-allow';
+      t.textContent = 'مُفعّل إجبارياً';
+      tags.appendChild(t);
+    }
 
     const delBtn = document.createElement('button');
     delBtn.className = 'site-del-btn';
@@ -935,6 +1280,8 @@ async function updateCurrentSiteRule(patch) {
   Object.assign(existing, patch);
   if (!existing.disabled) delete existing.disabled;
   if (!existing.disableShortcuts) delete existing.disableShortcuts;
+  if (!existing.autoConflict) delete existing.autoConflict;
+  if (!existing.forceAllowShortcuts) delete existing.forceAllowShortcuts;
 
   if (Object.keys(existing).length === 0) {
     delete siteRules[host];
@@ -968,9 +1315,10 @@ async function handleExportSettings() {
         UI_LAYOUT_KEY,
         HOLD_TO_BOOST_KEY,
         SITE_RULES_KEY,
+        AUTO_CONFLICT_GUARD_KEY,
         YT_CHANNELS_KEY
       ]),
-      chrome.storage.local.get(SITE_DEFAULTS_KEY)
+      chrome.storage.local.get([SITE_DEFAULTS_KEY, VIDEO_BOOKMARKS_KEY])
     ]);
 
     const payload = {
@@ -986,6 +1334,10 @@ async function handleExportSettings() {
         },
         uiLayout: sanitizeUiLayout(syncData && syncData[UI_LAYOUT_KEY]),
         holdToBoost: sanitizeHoldToBoost(syncData && syncData[HOLD_TO_BOOST_KEY]),
+        autoConflictGuardEnabled:
+          syncData && typeof syncData[AUTO_CONFLICT_GUARD_KEY] === 'boolean'
+            ? syncData[AUTO_CONFLICT_GUARD_KEY]
+            : true,
         siteRules: sanitizeSiteRulesMap(syncData && syncData[SITE_RULES_KEY]),
         siteDefaults:
           localData && localData[SITE_DEFAULTS_KEY] && typeof localData[SITE_DEFAULTS_KEY] === 'object'
@@ -994,7 +1346,8 @@ async function handleExportSettings() {
         ytChannelSpeeds:
           syncData && syncData[YT_CHANNELS_KEY] && typeof syncData[YT_CHANNELS_KEY] === 'object'
             ? syncData[YT_CHANNELS_KEY]
-            : {}
+            : {},
+        videoBookmarks: sanitizeVideoBookmarksMap(localData && localData[VIDEO_BOOKMARKS_KEY])
       }
     };
 
@@ -1027,6 +1380,7 @@ function validateAndSanitizeImport(parsed) {
 
   const syncWrite = {};
   let localSiteDefaults = null;
+  let localVideoBookmarks = null;
 
   if (s.tvsUiSettings !== undefined) {
     if (!s.tvsUiSettings || typeof s.tvsUiSettings !== 'object' || Array.isArray(s.tvsUiSettings)) {
@@ -1112,6 +1466,13 @@ function validateAndSanitizeImport(parsed) {
     syncWrite[HOLD_TO_BOOST_KEY] = sanitizeHoldToBoost(hb);
   }
 
+  if (s.autoConflictGuardEnabled !== undefined) {
+    if (typeof s.autoConflictGuardEnabled !== 'boolean') {
+      return { error: 'قيمة autoConflictGuardEnabled غير صالحة.' };
+    }
+    syncWrite[AUTO_CONFLICT_GUARD_KEY] = s.autoConflictGuardEnabled;
+  }
+
   if (s.siteRules !== undefined) {
     if (!s.siteRules || typeof s.siteRules !== 'object' || Array.isArray(s.siteRules)) {
       return { error: 'قيمة siteRules غير صالحة.' };
@@ -1157,7 +1518,61 @@ function validateAndSanitizeImport(parsed) {
     syncWrite[YT_CHANNELS_KEY] = cleanChannels;
   }
 
-  return { syncWrite, localSiteDefaults };
+  if (s.videoBookmarks !== undefined) {
+    if (!s.videoBookmarks || typeof s.videoBookmarks !== 'object' || Array.isArray(s.videoBookmarks)) {
+      return { error: 'قيمة videoBookmarks غير صالحة.' };
+    }
+    const cleanBookmarks = {};
+    for (const [rawUrl, list] of Object.entries(s.videoBookmarks)) {
+      if (FORBIDDEN_KEYS.has(rawUrl)) continue;
+      if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+        return { error: 'رابط الفيديو داخل videoBookmarks غير صالح.' };
+      }
+      if (!Array.isArray(list)) {
+        return { error: 'قائمة نقاط التوقف داخل videoBookmarks غير صالحة.' };
+      }
+      const urlKey = normalizeVideoUrl(rawUrl.trim());
+      if (!urlKey || FORBIDDEN_KEYS.has(urlKey)) {
+        return { error: 'رابط الفيديو داخل videoBookmarks غير صالح.' };
+      }
+      const validatedList = Array.isArray(cleanBookmarks[urlKey]) ? cleanBookmarks[urlKey] : [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          return { error: 'عنصر نقطة توقف غير صالح داخل videoBookmarks.' };
+        }
+        if (typeof item.id !== 'string' || !item.id.trim()) {
+          return { error: 'معرّف نقطة التوقف (id) غير صالح.' };
+        }
+        if (typeof item.time !== 'number' || !Number.isFinite(item.time) || item.time < 0) {
+          return { error: 'قيمة الوقت (time) في videoBookmarks غير صالحة.' };
+        }
+        if (typeof item.label !== 'string') {
+          return { error: 'تسمية الوقت (label) في videoBookmarks غير صالحة.' };
+        }
+        if (typeof item.note !== 'string' || item.note.length > MAX_BOOKMARK_NOTE_LEN) {
+          return { error: 'الملاحظة (note) في videoBookmarks غير صالحة أو تتجاوز 120 حرفاً.' };
+        }
+        if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt) || item.createdAt < 0) {
+          return { error: 'تاريخ الإنشاء (createdAt) في videoBookmarks غير صالح.' };
+        }
+        const cleanTime = Math.floor(item.time);
+        validatedList.push({
+          id: item.id.trim().slice(0, 64),
+          time: cleanTime,
+          label: item.label.trim().slice(0, 32) || formatTimestamp(cleanTime),
+          note: item.note.trim().slice(0, MAX_BOOKMARK_NOTE_LEN),
+          createdAt: Math.floor(item.createdAt)
+        });
+      }
+      if (validatedList.length > 0) {
+        validatedList.sort((a, b) => a.time - b.time);
+        cleanBookmarks[urlKey] = validatedList;
+      }
+    }
+    localVideoBookmarks = cleanBookmarks;
+  }
+
+  return { syncWrite, localSiteDefaults, localVideoBookmarks };
 }
 
 async function handleImportFileSelected(e) {
@@ -1188,8 +1603,15 @@ async function handleImportFileSelected(e) {
     if (Object.keys(validated.syncWrite).length > 0) {
       await chrome.storage.sync.set(validated.syncWrite);
     }
+    const localWrite = {};
     if (validated.localSiteDefaults !== null) {
-      await chrome.storage.local.set({ [SITE_DEFAULTS_KEY]: validated.localSiteDefaults });
+      localWrite[SITE_DEFAULTS_KEY] = validated.localSiteDefaults;
+    }
+    if (validated.localVideoBookmarks !== null) {
+      localWrite[VIDEO_BOOKMARKS_KEY] = validated.localVideoBookmarks;
+    }
+    if (Object.keys(localWrite).length > 0) {
+      await chrome.storage.local.set(localWrite);
     }
 
     if (validated.syncWrite[UI_SETTINGS_KEY]) {
@@ -1200,6 +1622,9 @@ async function handleImportFileSelected(e) {
     }
     if (validated.syncWrite[HOLD_TO_BOOST_KEY]) {
       holdToBoost = sanitizeHoldToBoost(validated.syncWrite[HOLD_TO_BOOST_KEY]);
+    }
+    if (typeof validated.syncWrite[AUTO_CONFLICT_GUARD_KEY] === 'boolean') {
+      autoConflictGuardEnabled = validated.syncWrite[AUTO_CONFLICT_GUARD_KEY];
     }
     if (validated.syncWrite[SITE_RULES_KEY]) {
       siteRules = sanitizeSiteRulesMap(validated.syncWrite[SITE_RULES_KEY]);
@@ -1214,10 +1639,17 @@ async function handleImportFileSelected(e) {
           ? allSiteDefaults[currentHost]
           : null;
     }
+    if (validated.localVideoBookmarks !== null) {
+      allVideoBookmarks = validated.localVideoBookmarks;
+    }
 
     renderUiSettings();
     renderHoldToBoostSettings();
     renderSiteRulesUI();
+    updateBookmarksCountBadge();
+    if (isBookmarksOpen()) {
+      renderBookmarksList();
+    }
     applyUiLayout(uiLayout);
     renderQuickSaveBar();
     showBackupStatus('تم استيراد الإعدادات وتطبيقها بنجاح.');
@@ -1230,11 +1662,35 @@ async function handleImportFileSelected(e) {
 
 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'sync' || !changes || !changes[UI_SETTINGS_KEY]) return;
-    const nextVal = changes[UI_SETTINGS_KEY].newValue;
-    if (!nextVal || typeof nextVal !== 'object') return;
-    uiSettings = { ...DEFAULT_UI_SETTINGS, ...nextVal };
-    renderUiSettings();
+    if (!changes) return;
+    if (areaName === 'sync') {
+      if (changes[UI_SETTINGS_KEY]) {
+        const nextVal = changes[UI_SETTINGS_KEY].newValue;
+        if (nextVal && typeof nextVal === 'object') {
+          uiSettings = { ...DEFAULT_UI_SETTINGS, ...nextVal };
+          renderUiSettings();
+        }
+      }
+      if (changes[SITE_RULES_KEY]) {
+        siteRules = sanitizeSiteRulesMap(changes[SITE_RULES_KEY].newValue);
+        renderSiteRulesUI();
+      }
+      if (changes[HOLD_TO_BOOST_KEY]) {
+        holdToBoost = sanitizeHoldToBoost(changes[HOLD_TO_BOOST_KEY].newValue);
+        renderHoldToBoostSettings();
+      }
+      if (changes[AUTO_CONFLICT_GUARD_KEY]) {
+        const nextGuard = changes[AUTO_CONFLICT_GUARD_KEY].newValue;
+        autoConflictGuardEnabled = typeof nextGuard === 'boolean' ? nextGuard : true;
+        renderSiteRulesUI();
+      }
+    } else if (areaName === 'local' && changes[VIDEO_BOOKMARKS_KEY]) {
+      allVideoBookmarks = sanitizeVideoBookmarksMap(changes[VIDEO_BOOKMARKS_KEY].newValue);
+      updateBookmarksCountBadge();
+      if (isBookmarksOpen()) {
+        renderBookmarksList();
+      }
+    }
   });
 }
 
@@ -1359,9 +1815,26 @@ async function handleRemoveSiteDefault(host) {
   }
 }
 
-// التبديل بين الشاشة الرئيسية وشاشة الإعدادات وفتح غرفة التحكم بالواجهة
+// التبديل بين الشاشة الرئيسية وشاشة الإعدادات ونقاط التوقف وفتح غرفة التحكم بالواجهة
 openSettingsBtn.addEventListener('click', openSettingsView);
 closeSettingsBtn.addEventListener('click', closeSettingsView);
+if (bookmarksViewBtn) {
+  bookmarksViewBtn.addEventListener('click', openBookmarksView);
+}
+if (bookmarksBackBtn) {
+  bookmarksBackBtn.addEventListener('click', closeBookmarksView);
+}
+if (saveBookmarkBtn) {
+  saveBookmarkBtn.addEventListener('click', handleSaveBookmarkFromPopup);
+}
+if (bookmarkNoteInput) {
+  bookmarkNoteInput.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      e.preventDefault();
+      handleSaveBookmarkFromPopup();
+    }
+  });
+}
 function openControlRoom() {
   if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.openOptionsPage === 'function') {
     chrome.runtime.openOptionsPage();
@@ -1462,10 +1935,14 @@ window.addEventListener('blur', () => {
 window.addEventListener(
   'keydown',
   (e) => {
-    if (e.code === 'Escape' && isSettingsOpen() && !isTextInputFocused(e.target)) {
+    if (e.code === 'Escape' && (isSettingsOpen() || isBookmarksOpen()) && !isTextInputFocused(e.target)) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      closeSettingsView();
+      if (isBookmarksOpen()) {
+        closeBookmarksView();
+      } else {
+        closeSettingsView();
+      }
       return;
     }
 
@@ -1624,13 +2101,37 @@ optBoostKey.addEventListener('change', () => {
   }
 });
 
-// إعدادات المواقع المحظورة
+// إعدادات المواقع المحظورة وكشف تعارض الاختصارات
+if (autoConflictGuardToggle) {
+  autoConflictGuardToggle.addEventListener('change', async () => {
+    autoConflictGuardEnabled = autoConflictGuardToggle.checked;
+    renderSiteRulesUI();
+    try {
+      await chrome.storage.sync.set({ [AUTO_CONFLICT_GUARD_KEY]: autoConflictGuardEnabled });
+    } catch (_) {}
+  });
+}
+
+if (forceAllowShortcutsBtn) {
+  forceAllowShortcutsBtn.addEventListener('click', () => {
+    updateCurrentSiteRule({
+      forceAllowShortcuts: true,
+      autoConflict: false,
+      disableShortcuts: false
+    });
+  });
+}
+
 optSiteRulePrimary.addEventListener('change', () => {
   updateCurrentSiteRule({ disabled: optSiteRulePrimary.checked });
 });
 
 optSiteRuleNoShortcuts.addEventListener('change', () => {
-  updateCurrentSiteRule({ disableShortcuts: optSiteRuleNoShortcuts.checked });
+  updateCurrentSiteRule(
+    optSiteRuleNoShortcuts.checked
+      ? { disableShortcuts: true, forceAllowShortcuts: false }
+      : { disableShortcuts: false }
+  );
 });
 
 // بطاقات الإعدادات القابلة للطي (Accordions)
