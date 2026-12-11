@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>غرفة التحكم بالواجهة — مُسرّع التبويب</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="title-block">
+        <h1>غرفة التحكم بالواجهة</h1>
+        <p class="subtitle">رتّب الأقسام والأزرار، غيّر التسميات، وأخفِ العناصر غير المطلوبة من النافذة المنبثقة فوراً.</p>
+      </div>
+      <div class="topbar-actions">
+        <span id="saveBadge" class="save-badge" role="status" aria-live="polite">تم الحفظ</span>
+        <button id="resetLayoutBtn" class="btn danger" type="button">استعادة الافتراضي</button>
+      </div>
+    </header>
+
+    <main id="groupsContainer" class="groups-grid"></main>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

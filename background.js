@@ -125,7 +125,7 @@ function normalizeHost(input) {
     const u = new URL(str);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     const host = u.hostname.toLowerCase().replace(/^www\./, '');
-    return host.includes('.') ? host : null;
+    return host && (host.includes('.') || host === 'localhost' || host.startsWith('[')) ? host : null;
   } catch (_) {
     return null;
   }
@@ -448,6 +448,12 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
+
+  if (msg.type === 'GET_TOP_TAB_HOST') {
+    const topUrl = sender && sender.tab && typeof sender.tab.url === 'string' ? sender.tab.url : '';
+    sendResponse({ host: normalizeHost(topUrl) });
+    return;
+  }
 
   if (msg.type === 'INIT_FRAME') {
     const tabId = sender.tab && sender.tab.id;
