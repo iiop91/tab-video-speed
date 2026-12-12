@@ -108,9 +108,34 @@ const YT_CHANNELS_KEY = 'ytChannelSpeeds';
 const MAX_IMPORT_BYTES = 512 * 1024;
 const MAX_BOOKMARK_NOTE_LEN = 120;
 const BUILTIN_CONFLICT_HOSTS = new Set([
+  // تطبيقات التصميم والإنتاجية والبرمجة
   'figma.com', 'canva.com', 'miro.com', 'photopea.com',
   'docs.google.com', 'sheets.google.com', 'slides.google.com',
-  'notion.so', 'vscode.dev', 'github.dev', 'codepen.io'
+  'notion.so', 'vscode.dev', 'github.dev', 'codepen.io',
+  'excalidraw.com', 'framer.com', 'webflow.com', 'lucid.app',
+  'tldraw.com', 'app.diagrams.net', 'draw.io', 'whimsical.com',
+  'capcut.com', 'clipchamp.com', 'codesandbox.io', 'stackblitz.com',
+  'replit.com', 'colab.research.google.com', 'overleaf.com',
+  'airtable.com', 'coda.io',
+  // منصات البث المباشر
+  'twitch.tv', 'kick.com', 'jaco.live', 'rumble.com',
+  'trovo.live', 'bigo.tv', 'nimo.tv', 'dlive.tv',
+  'sooplive.co.kr', 'afreecatv.com', 'chzzk.naver.com', 'live.bilibili.com',
+  'sooplive.com', 'douyu.com', 'huya.com', 'live.douyin.com',
+  'twitcasting.tv', 'live.nicovideo.jp', 'openrec.tv', 'showroom-live.com',
+  'picarto.tv', 'live.vkvideo.ru', 'loco.gg', 'loco.com',
+  'rooter.gg', 'parti.com', 'tango.me',
+  // منصات الرياضة والمباريات
+  'thmanyah.com', 'shahid.mbc.net', 'tod.tv', 'beinconnect.com',
+  'beinsports.com', 'stctv.com', 'starzplay.com', 'dazn.com',
+  'espn.com', 'fubo.tv', 'skysports.com', 'discoveryplus.com',
+  'viaplay.com', 'alkass.net', 'adsports.ae', 'adtv.ae',
+  'dubaisports.ae', 'aloula.sa', 'f1tv.formula1.com', 'tntsports.co.uk',
+  'eurosport.com', 'nba.com', 'nfl.com', 'mlb.com',
+  'mlb.tv', 'nhl.com', 'ufcfightpass.com', 'foxsports.com',
+  'cbssports.com', 'nbcsports.com', 'tsn.ca', 'sportsnet.ca',
+  'kayosports.com.au', 'supersport.com', 'willow.tv', 'tv.youtube.com',
+  'sling.com'
 ]);
 const MAX_UI_LABEL_LEN = 60;
 const VALID_OSD_POSITIONS = new Set(['top-right', 'top-left', 'center', 'bottom-center']);
@@ -265,9 +290,11 @@ function closeBookmarksView() {
 
 function isBuiltinConflictHost(host) {
   if (!host || typeof host !== 'string') return false;
-  if (BUILTIN_CONFLICT_HOSTS.has(host)) return true;
+  const normalized = host.trim().toLowerCase().replace(/^www\./, '');
+  if (!normalized || normalized.startsWith('.')) return false;
+  if (BUILTIN_CONFLICT_HOSTS.has(normalized)) return true;
   for (const entry of BUILTIN_CONFLICT_HOSTS) {
-    if (host.endsWith(`.${entry}`)) return true;
+    if (normalized === entry || normalized.endsWith(`.${entry}`)) return true;
   }
   return false;
 }
@@ -1165,7 +1192,7 @@ function renderSiteRulesUI() {
   }
   siteRulePrimaryLabel.textContent = 'تعطيل الإضافة في هذا الموقع';
 
-  const host = currentHost || normalizeHostName(currentTabUrl);
+  const host = (currentHost && normalizeHostName(currentHost)) || normalizeHostName(currentTabUrl);
   const internalPage = isInternalBrowserUrl(currentTabUrl) || !host;
 
   if (internalPage) {
@@ -1197,11 +1224,32 @@ function renderSiteRulesUI() {
     }
   }
 
-  const entries = Object.entries(siteRules || {}).sort((a, b) => a[0].localeCompare(b[0]));
-  savedSiteRulesLabel.textContent = `المواقع المحظورة (${entries.length})`;
+  const displayEntries = Object.entries(siteRules || {}).map(([ruleHost, rule]) => ({
+    host: ruleHost,
+    rule: rule || {},
+    isBuiltinOnly: false
+  }));
+
+  const hasCurrentBuiltinAuto =
+    !internalPage &&
+    Boolean(host) &&
+    Boolean(autoConflictGuardEnabled) &&
+    isBuiltinConflictHost(host) &&
+    !Object.prototype.hasOwnProperty.call(siteRules || {}, host);
+
+  if (hasCurrentBuiltinAuto) {
+    displayEntries.push({
+      host,
+      rule: { autoConflict: true },
+      isBuiltinOnly: true
+    });
+  }
+
+  displayEntries.sort((a, b) => a.host.localeCompare(b.host));
+  savedSiteRulesLabel.textContent = `المواقع المحظورة (${displayEntries.length})`;
   siteRulesListEl.innerHTML = '';
 
-  if (entries.length === 0) {
+  if (displayEntries.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'sites-empty';
     empty.textContent = 'لا توجد مواقع محظورة';
@@ -1209,7 +1257,7 @@ function renderSiteRulesUI() {
     return;
   }
 
-  for (const [ruleHost, rule] of entries) {
+  for (const { host: ruleHost, rule, isBuiltinOnly } of displayEntries) {
     const row = document.createElement('div');
     row.className = 'site-item';
 
@@ -1235,7 +1283,10 @@ function renderSiteRulesUI() {
       t.textContent = 'بلا اختصارات';
       tags.appendChild(t);
     }
-    if (rule.autoConflict && !rule.forceAllowShortcuts) {
+    const showAutoTag =
+      !rule.forceAllowShortcuts &&
+      (Boolean(rule.autoConflict) || (Boolean(autoConflictGuardEnabled) && isBuiltinConflictHost(ruleHost)));
+    if (showAutoTag) {
       const t = document.createElement('span');
       t.className = 'rule-tag auto';
       t.textContent = '(تلقائي)';
@@ -1251,7 +1302,11 @@ function renderSiteRulesUI() {
     const delBtn = document.createElement('button');
     delBtn.className = 'site-del-btn';
     delBtn.type = 'button';
-    delBtn.title = 'إزالة الموقع';
+    delBtn.title = isBuiltinOnly
+      ? 'إلغاء الحظر التلقائي لهذا الموقع'
+      : rule.forceAllowShortcuts && autoConflictGuardEnabled && isBuiltinConflictHost(ruleHost)
+        ? 'إزالة الاستثناء والعودة للحظر التلقائي'
+        : 'إزالة الموقع';
     delBtn.textContent = '×';
     delBtn.addEventListener('click', () => removeSiteRuleHost(ruleHost));
 
@@ -1273,9 +1328,9 @@ async function saveSiteRulesState() {
   } catch (_) {}
 }
 
-async function updateCurrentSiteRule(patch) {
-  const host = currentHost || normalizeHostName(currentTabUrl);
-  if (!host || isInternalBrowserUrl(currentTabUrl)) return;
+async function updateSiteRuleForHost(rawHost, patch) {
+  const host = normalizeHostName(rawHost);
+  if (!host) return;
   const existing = { ...(siteRules[host] || {}) };
   Object.assign(existing, patch);
   if (!existing.disabled) delete existing.disabled;
@@ -1291,10 +1346,27 @@ async function updateCurrentSiteRule(patch) {
   await saveSiteRulesState();
 }
 
+async function updateCurrentSiteRule(patch) {
+  const host = (currentHost && normalizeHostName(currentHost)) || normalizeHostName(currentTabUrl);
+  if (!host || isInternalBrowserUrl(currentTabUrl)) return;
+  await updateSiteRuleForHost(host, patch);
+}
+
 async function removeSiteRuleHost(host) {
-  if (!host || !siteRules[host]) return;
-  delete siteRules[host];
-  await saveSiteRulesState();
+  const cleanHost = normalizeHostName(host);
+  if (!cleanHost) return;
+  if (siteRules[cleanHost]) {
+    delete siteRules[cleanHost];
+    await saveSiteRulesState();
+    return;
+  }
+  if (autoConflictGuardEnabled && isBuiltinConflictHost(cleanHost)) {
+    await updateSiteRuleForHost(cleanHost, {
+      forceAllowShortcuts: true,
+      autoConflict: false,
+      disableShortcuts: false
+    });
+  }
 }
 
 function showBackupStatus(message, isError = false) {

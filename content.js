@@ -122,16 +122,43 @@
   ]);
 
   const BUILTIN_CONFLICT_HOSTS = new Set([
+    // تطبيقات التصميم والإنتاجية والبرمجة
     'figma.com', 'canva.com', 'miro.com', 'photopea.com',
     'docs.google.com', 'sheets.google.com', 'slides.google.com',
-    'notion.so', 'vscode.dev', 'github.dev', 'codepen.io'
+    'notion.so', 'vscode.dev', 'github.dev', 'codepen.io',
+    'excalidraw.com', 'framer.com', 'webflow.com', 'lucid.app',
+    'tldraw.com', 'app.diagrams.net', 'draw.io', 'whimsical.com',
+    'capcut.com', 'clipchamp.com', 'codesandbox.io', 'stackblitz.com',
+    'replit.com', 'colab.research.google.com', 'overleaf.com',
+    'airtable.com', 'coda.io',
+    // منصات البث المباشر
+    'twitch.tv', 'kick.com', 'jaco.live', 'rumble.com',
+    'trovo.live', 'bigo.tv', 'nimo.tv', 'dlive.tv',
+    'sooplive.co.kr', 'afreecatv.com', 'chzzk.naver.com', 'live.bilibili.com',
+    'sooplive.com', 'douyu.com', 'huya.com', 'live.douyin.com',
+    'twitcasting.tv', 'live.nicovideo.jp', 'openrec.tv', 'showroom-live.com',
+    'picarto.tv', 'live.vkvideo.ru', 'loco.gg', 'loco.com',
+    'rooter.gg', 'parti.com', 'tango.me',
+    // منصات الرياضة والمباريات
+    'thmanyah.com', 'shahid.mbc.net', 'tod.tv', 'beinconnect.com',
+    'beinsports.com', 'stctv.com', 'starzplay.com', 'dazn.com',
+    'espn.com', 'fubo.tv', 'skysports.com', 'discoveryplus.com',
+    'viaplay.com', 'alkass.net', 'adsports.ae', 'adtv.ae',
+    'dubaisports.ae', 'aloula.sa', 'f1tv.formula1.com', 'tntsports.co.uk',
+    'eurosport.com', 'nba.com', 'nfl.com', 'mlb.com',
+    'mlb.tv', 'nhl.com', 'ufcfightpass.com', 'foxsports.com',
+    'cbssports.com', 'nbcsports.com', 'tsn.ca', 'sportsnet.ca',
+    'kayosports.com.au', 'supersport.com', 'willow.tv', 'tv.youtube.com',
+    'sling.com'
   ]);
 
   function isBuiltinConflictHost(host) {
     if (!host || typeof host !== 'string') return false;
-    if (BUILTIN_CONFLICT_HOSTS.has(host)) return true;
+    const normalized = host.trim().toLowerCase().replace(/^www\./, '');
+    if (!normalized || normalized.startsWith('.')) return false;
+    if (BUILTIN_CONFLICT_HOSTS.has(normalized)) return true;
     for (const entry of BUILTIN_CONFLICT_HOSTS) {
-      if (host.endsWith(`.${entry}`)) return true;
+      if (normalized === entry || normalized.endsWith(`.${entry}`)) return true;
     }
     return false;
   }
@@ -3669,6 +3696,7 @@
     'button, a, input, select, textarea, [role="button"], [role="slider"], #__tvs-corner-indicator-host';
 
   let boostActive = false;
+  let hasEngagedBoost = false;
   let boostSource = null; // 'mouse' | 'key' | null
   let boostTimer = null;
   let boostStartX = 0;
@@ -3701,7 +3729,7 @@
 
   const onBoostVideoRateChange = (e) => {
     if (selfTeardownIfOrphaned()) return;
-    if (!holdToBoost?.enabled || !boostActive || siteExcluded) return;
+    if (!holdToBoost?.enabled || !boostActive || siteExcluded || siteShortcutsDisabled) return;
     const video = e.currentTarget || boostRateChangeTarget;
     if (!video || !isVideoElement(video)) return;
     const boostRate = holdToBoost.speed;
@@ -3891,6 +3919,7 @@
       boostSavedActiveSpeed = activeSpeed;
     }
     boostActive = true;
+    hasEngagedBoost = true;
     boostSource = source;
 
     const boostRate = holdToBoost.speed;
@@ -4011,6 +4040,7 @@
 
   function forceDisableAndRestoreBoost(previousBoostSpeed) {
     const wasActive = boostActive;
+    hasEngagedBoost = false;
     endBoost(false);
     clearPlaybackGuard();
     detachBoostRateChangeListener();
@@ -4055,7 +4085,7 @@
     boostSavedActiveSpeed = activeSpeed;
     boostTimer = setTimeout(() => {
       boostTimer = null;
-      if (selfTeardownIfOrphaned() || !holdToBoost?.enabled) return;
+      if (selfTeardownIfOrphaned() || !holdToBoost?.enabled || siteExcluded || siteShortcutsDisabled) return;
       engageHoldBoost('mouse', targetVideo);
     }, holdToBoost.holdDelayMs);
   };
@@ -4152,7 +4182,7 @@
       boostTimer = null;
       const v = boostPendingKeyVideo;
       boostPendingKeyVideo = null;
-      if (selfTeardownIfOrphaned() || !holdToBoost?.enabled) return;
+      if (selfTeardownIfOrphaned() || !holdToBoost?.enabled || siteExcluded || siteShortcutsDisabled) return;
       engageHoldBoost('key', v);
     }, holdToBoost.holdDelayMs);
   };
@@ -4601,7 +4631,11 @@
     siteShortcutsDisabled = disableShortcuts;
     siteForceAllowShortcuts = Boolean(forceAllowShortcuts);
     if (siteExcluded || siteShortcutsDisabled) {
-      forceDisableAndRestoreBoost(holdToBoost && holdToBoost.speed);
+      if (boostActive || boostTimer !== null || hasEngagedBoost) {
+        forceDisableAndRestoreBoost(holdToBoost && holdToBoost.speed);
+      } else {
+        cancelOrReleaseHoldBoost();
+      }
     }
     if (siteExcluded) {
       if (activeSpeed !== null) {
