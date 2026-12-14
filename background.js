@@ -98,9 +98,25 @@ async function checkForGitHubUpdate() {
   }
 }
 
+function withTimeout(promise, ms, fallbackValue = null) {
+  let timerId = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timerId = setTimeout(() => resolve(fallbackValue), ms);
+  });
+  return Promise.race([
+    Promise.resolve(promise)
+      .catch(() => fallbackValue)
+      .finally(() => {
+        if (timerId !== null) clearTimeout(timerId);
+      }),
+    timeoutPromise
+  ]);
+}
+
 function enqueueTabOperation(tabId, operation) {
   const prev = tabQueues.get(tabId) || Promise.resolve();
-  const next = prev.then(operation, operation);
+  const guardedOp = () => withTimeout(Promise.resolve().then(operation), 6000, null);
+  const next = prev.then(guardedOp, guardedOp);
   tabQueues.set(tabId, next);
   next.finally(() => {
     if (tabQueues.get(tabId) === next) {
@@ -284,16 +300,25 @@ async function updateTabBadge(tabId, speed, isActive) {
 }
 
 async function ensureScriptsInTab(tabId) {
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    world: 'MAIN',
-    files: ['page-hook.js']
-  }).catch(() => {});
-
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    files: ['content.js']
-  }).catch(() => {});
+  await Promise.all([
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: 'MAIN',
+        files: ['page-hook.js']
+      }),
+      700,
+      null
+    ),
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['content.js']
+      }),
+      700,
+      null
+    )
+  ]);
 }
 
 // حقن السكربتات تلقائياً في التبويبات المفتوحة مسبقاً فور تثبيت أو تحديث الإضافة حتى تعمل الاختصارات مباشرة دون تحديث الصفحة
@@ -335,37 +360,58 @@ async function applySpeedAcrossTab(tabId, speed, { host = null, manual = true, s
   await updateTabBadge(tabId, cleanSpeed, true);
 
   // إرسال فوري لجميع الإطارات النشطة في التبويب (يشمل iframes و about:blank) مع معرّف عملية لمنع تكرار المؤشر
-  await chrome.tabs.sendMessage(tabId, {
-    type: 'APPLY_TAB_SPEED',
-    speed: cleanSpeed,
-    silent,
-    opId
-  }).catch(() => {});
+  const msgRes = await withTimeout(
+    chrome.tabs.sendMessage(tabId, {
+      type: 'APPLY_TAB_SPEED',
+      speed: cleanSpeed,
+      silent,
+      opId
+    }),
+    350,
+    null
+  );
 
+  if (msgRes && typeof msgRes === 'object') {
+    return {
+      activeSpeed: cleanSpeed,
+      videoCount: typeof msgRes.videoCount === 'number' ? msgRes.videoCount : 0
+    };
+  }
+
+  // مسار احتياطي فقط إذا لم يكن سكربت المحتوى محقوناً بعد في التبويب
   await ensureScriptsInTab(tabId);
 
-  const mainResults = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    world: 'MAIN',
-    func: (spd) => {
-      if (window.__tabSpeedMainControl) {
-        return window.__tabSpeedMainControl.setSpeed(spd);
-      }
-      return null;
-    },
-    args: [cleanSpeed]
-  }).catch(() => []);
-
-  const isoResults = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: (spd, isSilent, id) => {
-      if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.setSpeed(spd, isSilent, { opId: id });
-      }
-      return null;
-    },
-    args: [cleanSpeed, silent, opId]
-  }).catch(() => []);
+  const [mainResults, isoResults] = await Promise.all([
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: 'MAIN',
+        func: (spd) => {
+          if (window.__tabSpeedMainControl) {
+            return window.__tabSpeedMainControl.setSpeed(spd);
+          }
+          return null;
+        },
+        args: [cleanSpeed]
+      }),
+      700,
+      []
+    ),
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: (spd, isSilent, id) => {
+          if (window.__tabVideoSpeedController) {
+            return window.__tabVideoSpeedController.setSpeed(spd, isSilent, { opId: id });
+          }
+          return null;
+        },
+        args: [cleanSpeed, silent, opId]
+      }),
+      700,
+      []
+    )
+  ]);
 
   const countMain = Array.isArray(mainResults)
     ? mainResults.reduce((s, r) => s + ((r && r.result && r.result.count) || 0), 0)
@@ -391,33 +437,53 @@ async function resetSpeedAcrossTab(tabId, { host = null, manual = true, silent =
   await saveTabState(tabId, { speed: null, host: resolvedHost, manual });
   await updateTabBadge(tabId, 1, false);
 
-  await chrome.tabs.sendMessage(tabId, {
-    type: 'APPLY_TAB_RESET',
-    silent,
-    opId
-  }).catch(() => {});
+  const msgRes = await withTimeout(
+    chrome.tabs.sendMessage(tabId, {
+      type: 'APPLY_TAB_RESET',
+      silent,
+      opId
+    }),
+    350,
+    null
+  );
 
-  await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    world: 'MAIN',
-    func: () => {
-      if (window.__tabSpeedMainControl) {
-        return window.__tabSpeedMainControl.resetSpeed();
-      }
-      return null;
-    }
-  }).catch(() => []);
+  if (msgRes && typeof msgRes === 'object') {
+    return {
+      activeSpeed: null,
+      videoCount: typeof msgRes.videoCount === 'number' ? msgRes.videoCount : 0
+    };
+  }
 
-  const isoResults = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: (isSilent, id) => {
-      if (window.__tabVideoSpeedController) {
-        return window.__tabVideoSpeedController.resetSpeed(isSilent, { opId: id });
-      }
-      return null;
-    },
-    args: [silent, opId]
-  }).catch(() => []);
+  const [, isoResults] = await Promise.all([
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: 'MAIN',
+        func: () => {
+          if (window.__tabSpeedMainControl) {
+            return window.__tabSpeedMainControl.resetSpeed();
+          }
+          return null;
+        }
+      }),
+      700,
+      []
+    ),
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: (isSilent, id) => {
+          if (window.__tabVideoSpeedController) {
+            return window.__tabVideoSpeedController.resetSpeed(isSilent, { opId: id });
+          }
+          return null;
+        },
+        args: [silent, opId]
+      }),
+      700,
+      []
+    )
+  ]);
 
   const totalVideos = Array.isArray(isoResults)
     ? isoResults.reduce((s, r) => s + ((r && r.result && r.result.videoCount) || 0), 0)
@@ -431,13 +497,18 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabQueues.delete(tabId);
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-  if (!changeInfo.url) return;
-  const newHost = normalizeHost(changeInfo.url);
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  const targetUrl = changeInfo.url || (changeInfo.status === 'loading' && tab && (tab.url || tab.pendingUrl)) || '';
+  if (!targetUrl) return;
+  const newHost = normalizeHost(targetUrl);
   const existing = await getTabState(tabId);
-  if (existing && existing.host && newHost && existing.host !== newHost) {
+  if (!existing) return;
+
+  const hostChanged = Boolean(existing.host && newHost && existing.host !== newHost);
+  const isReloadClearingTempReset = changeInfo.status === 'loading' && existing.speed === null;
+  if (hostChanged || isReloadClearingTempReset) {
     await saveTabState(tabId, null);
-    const resolved = await resolveEffectiveSpeedForTab(tabId, changeInfo.url);
+    const resolved = await resolveEffectiveSpeedForTab(tabId, targetUrl);
     if (typeof resolved.speed === 'number') {
       await updateTabBadge(tabId, resolved.speed, true);
     } else {
@@ -467,21 +538,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (typeof resolved.speed === 'number') {
         await updateTabBadge(tabId, resolved.speed, true);
         if (typeof frameId === 'number') {
-          await chrome.scripting.executeScript({
-            target: { tabId, frameIds: [frameId] },
-            world: 'MAIN',
-            func: (spd) => {
-              if (window.__tabSpeedMainControl) {
-                window.__tabSpeedMainControl.setSpeed(spd);
-              }
-            },
-            args: [resolved.speed]
-          }).catch(() => {});
+          await withTimeout(
+            chrome.scripting.executeScript({
+              target: { tabId, frameIds: [frameId] },
+              world: 'MAIN',
+              func: (spd) => {
+                if (window.__tabSpeedMainControl) {
+                  window.__tabSpeedMainControl.setSpeed(spd);
+                }
+              },
+              args: [resolved.speed]
+            }),
+            1200,
+            null
+          );
         }
       } else {
         await updateTabBadge(tabId, 1, false);
       }
       sendResponse({ speed: resolved.speed, source: resolved.source });
+    }).catch(() => {
+      sendResponse({ speed: null, source: 'none' });
     });
     return true;
   }
@@ -492,15 +569,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ hasVideo: false });
       return;
     }
-    chrome.scripting
-      .executeScript({
+    withTimeout(
+      chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
         func: () =>
           window.__tabVideoSpeedController &&
           typeof window.__tabVideoSpeedController.getVideoTimeInfo === 'function'
             ? window.__tabVideoSpeedController.getVideoTimeInfo()
             : null
-      })
+      }),
+      400,
+      []
+    )
       .then((results) => {
         let best = null;
         for (const r of results || []) {
@@ -531,7 +611,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!tabUrl) {
         try {
           const tab = await chrome.tabs.get(tabId);
-          tabUrl = (tab && tab.url) || '';
+          tabUrl = (tab && (tab.url || tab.pendingUrl)) || '';
         } catch (_) {}
       }
       const resolved = await resolveEffectiveSpeedForTab(tabId, tabUrl);
@@ -682,84 +762,140 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = msg.tabId;
     if (!tabId) return;
     (async () => {
-      const updatePromise = checkForGitHubUpdate();
-      let tabUrl = '';
       try {
-        const tab = await chrome.tabs.get(tabId);
-        tabUrl = (tab && tab.url) || '';
-      } catch (_) {}
+        const updatePromise = checkForGitHubUpdate();
+        let tabUrl = '';
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          tabUrl = (tab && (tab.url || tab.pendingUrl)) || '';
+        } catch (_) {}
 
-      const resolved = await resolveEffectiveSpeedForTab(tabId, tabUrl);
-      await ensureScriptsInTab(tabId);
+        const resolved = await resolveEffectiveSpeedForTab(tabId, tabUrl);
 
-      if (typeof resolved.speed === 'number' && resolved.source === 'site') {
-        await applySpeedAcrossTab(tabId, resolved.speed, {
-          host: resolved.host,
-          manual: false,
-          silent: true
-        });
-      }
+        if (typeof resolved.speed === 'number' && resolved.source === 'site') {
+          await enqueueTabOperation(tabId, () =>
+            applySpeedAcrossTab(tabId, resolved.speed, {
+              host: resolved.host,
+              manual: false,
+              silent: true
+            })
+          );
+        }
 
-      const mainResults = await chrome.scripting.executeScript({
-        target: { tabId, allFrames: true },
-        world: 'MAIN',
-        func: () => (window.__tabSpeedMainControl ? window.__tabSpeedMainControl.getStatus() : null)
-      }).catch(() => []);
+        let [mainResults, isoResults] = await Promise.all([
+          withTimeout(
+            chrome.scripting.executeScript({
+              target: { tabId, allFrames: true },
+              world: 'MAIN',
+              func: () => (window.__tabSpeedMainControl ? window.__tabSpeedMainControl.getStatus() : null)
+            }),
+            400,
+            []
+          ),
+          withTimeout(
+            chrome.scripting.executeScript({
+              target: { tabId, allFrames: true },
+              func: () => (window.__tabVideoSpeedController ? window.__tabVideoSpeedController.getStatus() : null)
+            }),
+            400,
+            []
+          )
+        ]);
 
-      const isoResults = await chrome.scripting.executeScript({
-        target: { tabId, allFrames: true },
-        func: () => (window.__tabVideoSpeedController ? window.__tabVideoSpeedController.getStatus() : null)
-      }).catch(() => []);
+        const hasAnyController = Array.isArray(isoResults) && isoResults.some((r) => r && r.result);
+        if (!hasAnyController) {
+          await ensureScriptsInTab(tabId);
+          [mainResults, isoResults] = await Promise.all([
+            withTimeout(
+              chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                world: 'MAIN',
+                func: () => (window.__tabSpeedMainControl ? window.__tabSpeedMainControl.getStatus() : null)
+              }),
+              400,
+              []
+            ),
+            withTimeout(
+              chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                func: () => (window.__tabVideoSpeedController ? window.__tabVideoSpeedController.getStatus() : null)
+              }),
+              400,
+              []
+            )
+          ]);
+        }
 
-      const countMain = Array.isArray(mainResults)
-        ? mainResults.reduce((s, r) => s + ((r && r.result && r.result.count) || 0), 0)
-        : 0;
-      const countIso = Array.isArray(isoResults)
-        ? isoResults.reduce((s, r) => s + ((r && r.result && r.result.videoCount) || 0), 0)
-        : 0;
+        const countMain = Array.isArray(mainResults)
+          ? mainResults.reduce((s, r) => s + ((r && r.result && r.result.count) || 0), 0)
+          : 0;
+        const countIso = Array.isArray(isoResults)
+          ? isoResults.reduce((s, r) => s + ((r && r.result && r.result.videoCount) || 0), 0)
+          : 0;
 
-      let currentRate = 1;
-      let ytChannel = null;
-      let bestTimeInfo = null;
-      for (const r of isoResults || []) {
-        if (r && r.result) {
-          if (r.result.videoCount > 0 && r.result.currentRate && currentRate === 1) {
-            currentRate = r.result.currentRate;
-          }
-          if (r.result.ytChannel && !ytChannel) {
-            ytChannel = r.result.ytChannel;
-          }
-          const ti = r.result.timeInfo;
-          if (ti && ti.hasVideo) {
-            if (
-              !bestTimeInfo ||
-              (!ti.paused && bestTimeInfo.paused) ||
-              (ti.paused === bestTimeInfo.paused && (ti.area || 0) > (bestTimeInfo.area || 0))
-            ) {
-              bestTimeInfo = ti;
+        let currentRate = 1;
+        let ytChannel = null;
+        let bestTimeInfo = null;
+        for (const r of isoResults || []) {
+          if (r && r.result) {
+            if (r.result.videoCount > 0 && r.result.currentRate && currentRate === 1) {
+              currentRate = r.result.currentRate;
+            }
+            if (r.result.ytChannel && !ytChannel) {
+              ytChannel = r.result.ytChannel;
+            }
+            const ti = r.result.timeInfo;
+            if (ti && ti.hasVideo) {
+              if (
+                !bestTimeInfo ||
+                (!ti.paused && bestTimeInfo.paused) ||
+                (ti.paused === bestTimeInfo.paused && (ti.area || 0) > (bestTimeInfo.area || 0))
+              ) {
+                bestTimeInfo = ti;
+              }
             }
           }
         }
+
+        const ytChannels = await getYtChannels();
+        const updateInfo = await withTimeout(updatePromise, 150, {
+          hasUpdate: false,
+          latestVersion: null,
+          downloadUrl: null
+        });
+
+        sendResponse({
+          activeSpeed: resolved.speed,
+          source: resolved.source,
+          currentRate: resolved.speed !== null ? resolved.speed : currentRate,
+          videoCount: Math.max(countMain, countIso),
+          host: resolved.host,
+          siteDefault: resolved.siteDefault,
+          siteDefaults: resolved.siteDefaults,
+          ytChannel,
+          ytChannels,
+          timeInfo: bestTimeInfo || { hasVideo: false },
+          hasUpdate: Boolean(updateInfo && updateInfo.hasUpdate),
+          latestVersion: (updateInfo && updateInfo.latestVersion) || null,
+          downloadUrl: (updateInfo && updateInfo.downloadUrl) || null
+        });
+      } catch (_) {
+        sendResponse({
+          activeSpeed: null,
+          source: 'none',
+          currentRate: 1,
+          videoCount: 0,
+          host: null,
+          siteDefault: null,
+          siteDefaults: {},
+          ytChannel: null,
+          ytChannels: {},
+          timeInfo: { hasVideo: false },
+          hasUpdate: false,
+          latestVersion: null,
+          downloadUrl: null
+        });
       }
-
-      const ytChannels = await getYtChannels();
-      const updateInfo = await updatePromise;
-
-      sendResponse({
-        activeSpeed: resolved.speed,
-        source: resolved.source,
-        currentRate: resolved.speed !== null ? resolved.speed : currentRate,
-        videoCount: Math.max(countMain, countIso),
-        host: resolved.host,
-        siteDefault: resolved.siteDefault,
-        siteDefaults: resolved.siteDefaults,
-        ytChannel,
-        ytChannels,
-        timeInfo: bestTimeInfo || { hasVideo: false },
-        hasUpdate: Boolean(updateInfo && updateInfo.hasUpdate),
-        latestVersion: (updateInfo && updateInfo.latestVersion) || null,
-        downloadUrl: (updateInfo && updateInfo.downloadUrl) || null
-      });
     })();
     return true;
   }

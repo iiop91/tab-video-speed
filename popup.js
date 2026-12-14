@@ -341,6 +341,32 @@ async function getActiveTab() {
   return tab;
 }
 
+function sendRuntimeMessageWithTimeout(payload, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('MESSAGE_TIMEOUT'));
+    }, timeoutMs);
+
+    chrome.runtime
+      .sendMessage(payload)
+      .then((res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 function formatSpeed(val) {
   const n = Number(val) || 1;
   if (Math.abs(n - Math.round(n)) < 0.001) return n.toFixed(1);
@@ -1819,15 +1845,20 @@ async function applySpeed(speed) {
   updateUI(cleanSpeed, Math.abs(cleanSpeed - 1) > 0.001, undefined);
 
   try {
-    const res = await chrome.runtime.sendMessage({
+    const res = await sendRuntimeMessageWithTimeout({
       type: 'TAB_SET_SPEED',
       tabId: currentTabId,
       speed: cleanSpeed
-    });
+    }, 4500);
     if (reqId !== speedRequestSeq) return;
     updateUI(cleanSpeed, Math.abs(cleanSpeed - 1) > 0.001, (res && res.videoCount) || 0);
-  } catch (_) {
+  } catch (err) {
     if (reqId !== speedRequestSeq) return;
+    if (err && err.message === 'MESSAGE_TIMEOUT') {
+      infoDotEl.classList.remove('detected');
+      infoTextEl.textContent = 'جاهز للتسريع فور تشغيل الفيديو';
+      return;
+    }
     infoDotEl.classList.remove('detected');
     infoTextEl.textContent = 'هذه الصفحة لا تدعم الإضافات';
   }
@@ -1839,10 +1870,10 @@ async function resetSpeed() {
   const reqId = ++speedRequestSeq;
   updateUI(1, false, undefined);
   try {
-    const res = await chrome.runtime.sendMessage({
+    const res = await sendRuntimeMessageWithTimeout({
       type: 'TAB_RESET_SPEED',
       tabId: currentTabId
-    });
+    }, 4500);
     if (reqId !== speedRequestSeq) return;
     updateUI(1, false, (res && res.videoCount) || 0);
   } catch (_) {}
@@ -2249,10 +2280,10 @@ addSiteForm.addEventListener('submit', async (e) => {
 
   const initSeq = speedRequestSeq;
   try {
-    const status = await chrome.runtime.sendMessage({
+    const status = await sendRuntimeMessageWithTimeout({
       type: 'TAB_GET_STATUS',
       tabId: currentTabId
-    });
+    }, 4000);
     if (status) {
       currentHost = status.host || null;
       currentSiteDefault = typeof status.siteDefault === 'number' ? status.siteDefault : null;
@@ -2273,6 +2304,9 @@ addSiteForm.addEventListener('submit', async (e) => {
       }
       renderSiteRulesUI();
       startTimePolling();
+    } else {
+      infoDotEl.classList.remove('detected');
+      infoTextEl.textContent = 'افتح صفحة فيديو لتعديل السرعة';
     }
   } catch (_) {
     infoDotEl.classList.remove('detected');
