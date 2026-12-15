@@ -13,6 +13,19 @@
         <div class="header-actions">
           <span id="statusPill" class="pill off">1.0x</span>
           <button
+            id="bookmarksViewBtn"
+            class="icon-btn bookmark-header-btn"
+            type="button"
+            data-ui-id="btn-bookmarks"
+            title="نقاط التوقف والملاحظات"
+            aria-label="نقاط التوقف والملاحظات"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-3.5L5 21V5z"/>
+            </svg>
+            <span id="bookmarksCountBadge" class="mini-badge hidden">0</span>
+          </button>
+          <button
             id="openControlRoomBtn"
             class="gear-btn"
             type="button"
@@ -336,6 +349,16 @@
           </div>
           <div class="accordion-body">
             <div class="accordion-inner">
+              <label class="setting-row">
+                <span class="setting-label">كشف تعارض الاختصارات تلقائياً</span>
+                <input type="checkbox" id="autoConflictGuardToggle" class="toggle-input" checked />
+              </label>
+
+              <div id="autoConflictBanner" class="conflict-status-banner hidden" role="status">
+                <span class="conflict-banner-text">تم استثناء الاختصارات تلقائياً في هذا الموقع (تعارض)</span>
+                <button id="forceAllowShortcutsBtn" class="conflict-force-btn" type="button">إجبار التفعيل هنا</button>
+              </div>
+
               <div id="siteRulesCurrentBox" class="site-rule-current">
                 <div class="site-rule-host-row">
                   <span class="setting-label">الموقع الحالي:</span>
@@ -438,6 +461,29 @@
         </section>
       </div>
     </div>
+
+    <!-- شاشة نقاط التوقف والملاحظات -->
+    <section id="bookmarksView" class="view hidden" dir="rtl">
+      <div class="subview-header">
+        <button id="bookmarksBackBtn" class="back-btn" type="button">‹ رجوع</button>
+        <h2 class="subview-title">نقاط التوقف والملاحظات</h2>
+      </div>
+
+      <div class="bookmark-add-card">
+        <div class="bookmark-time-row">
+          <span class="bookmark-current-label">اللحظة الحالية:</span>
+          <span id="bookmarkCurrentTime" class="bookmark-time-pill">--:--</span>
+        </div>
+        <div class="bookmark-input-row">
+          <input id="bookmarkNoteInput" type="text" maxlength="120" placeholder="اكتب ملاحظة سريعة (اختياري)..." />
+          <button id="saveBookmarkBtn" class="primary-btn" type="button">حفظ</button>
+        </div>
+        <div class="bookmark-hint">اختصار سريع أثناء المشاهدة: <kbd>Alt</kbd> + <kbd>B</kbd></div>
+      </div>
+
+      <div id="bookmarksList" class="bookmarks-list"></div>
+      <div id="bookmarksEmptyState" class="empty-state hidden">لا توجد نقاط محفوظة لهذا الفيديو بعد.</div>
+    </section>
   </div>
 
   <script src="popup.js"></script>
